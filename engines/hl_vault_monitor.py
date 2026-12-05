@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Hyperliquid Vault Screener & 3-Vault 1000U Paper Trading Engine (sjc)."""
 import concurrent.futures
+import contextlib
+import fcntl
 import json
 import math
 import os
+import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -46,6 +50,17 @@ DEFAULT_VAULTS = [
 
 def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@contextlib.contextmanager
+def _vault_lock():
+    lock_path = os.path.join(BASE_DIR, ".hl_vault.lock")
+    with open(lock_path, "a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
 def atomic_write_json(path, obj):
@@ -362,15 +377,21 @@ def update_paper_vaults():
             continue
 
         port = {k: d for k, d in (details.get("portfolio") or [])}
-        a_ret, a_dd, a_sharpe, wealth_now = (0.0, 0.0, 0.0, 1.0)
-        if "allTime" in port:
-            a_ret, a_dd, a_sharpe, wealth_now = calc_series_metrics(
-                port["allTime"].get("pnlHistory"), port["allTime"].get("accountValueHistory")
-            )
-        # Incorporate live delta between last allTime accountValue and live marginSummary.accountValue if reasonable
+        all_t = port.get("allTime") if isinstance(port.get("allTime"), dict) else None
+        if not all_t or not (all_t.get("accountValueHistory") or []):
+            if st:
+                st["stale"] = True
+                st["stale_reason"] = "missing_portfolio_allTime"
+                with _vault_lock():
+                    atomic_write_json(st_path, st)
+            continue
+        a_ret, a_dd, a_sharpe, wealth_now = calc_series_metrics(
+            all_t.get("pnlHistory"), all_t.get("accountValueHistory")
+        )
         ms = (state or {}).get("marginSummary") or {}
         live_av = float(ms.get("accountValue") or 0.0)
-        commission = float(details.get("leaderCommission") or 0.1)
+        _raw_comm = details.get("leaderCommission")
+        commission = float(_raw_comm) if _raw_comm is not None else 0.1
 
         if not st or "entry_wealth" not in st or str(st.get("vault_address") or "").lower() != str(addr).lower():
             st = {
@@ -473,13 +494,59 @@ def update_paper_vaults():
             )
             st["vault_m_ret"] = round(m_ret_v * 100.0, 2)
             st["vault_m_dd"] = round(m_dd_v * 100.0, 2)
+        st["commission_rate"] = commission
+        st["vault_leader_address"] = str(details.get("leader") or "")
+        st["last_wealth"] = round(wealth_now, 8)
+        st["stale"] = False
+        st.pop("stale_reason", None)
         st["updated_at"] = utc_now()
-        atomic_write_json(st_path, st)
+        with _vault_lock():
+            _live_cfg = ensure_config()
+            _cur_vc = next((x for x in (_live_cfg.get("vaults") or []) if x.get("code") == code), None)
+            if _cur_vc and str(_cur_vc.get("address") or "").lower() == str(addr).lower():
+                atomic_write_json(st_path, st)
 
         # Keep an empty or nav-point trades file if absent so _perf_stats works cleanly
         tr_path = os.path.join(BASE_DIR, f"trades_{code}.jsonl")
         if not os.path.exists(tr_path):
             open(tr_path, "a", encoding="utf-8").close()
+
+    with _vault_lock():
+        _cfg = ensure_config()
+        _vs = _cfg.get("vaults") or []
+        _pc = round(float(_cfg.get("pool_cash") or 0.0), 2)
+        _eqs = {}
+        for _v in _vs:
+            _c = _v["code"]
+            _s = read_json(os.path.join(BASE_DIR, f"state_{_c}.json"), {})
+            _eqs[_c] = float(_s["last_equity"]) if (_s and _s.get("last_equity") is not None) else float(_v.get("initial_capital") if _v.get("initial_capital") is not None else 1000.0)
+        _nav = sum(_eqs.values()) + _pc
+        _cap_lim = round(_nav * SINGLE_SLOT_CAP_RATIO, 2)
+        _cfg_dirty = False
+        for _v in _vs:
+            _c = _v["code"]
+            if _c in PINNED_VAULT_CODES:
+                continue
+            _cur_eq = _eqs.get(_c, 0.0)
+            if _cur_eq > _cap_lim * 1.02:
+                _skim = round(_cur_eq - _cap_lim, 2)
+                if _skim >= 10.0:
+                    _sp = os.path.join(BASE_DIR, f"state_{_c}.json")
+                    _s = read_json(_sp, {})
+                    if _s and not _s.get("stale") and _s.get("last_wealth"):
+                        _s["initial_capital"] = round(_cap_lim, 2)
+                        _s["entry_wealth"] = _s["last_wealth"]
+                        _s["last_equity"] = round(_cap_lim, 2)
+                        _s["cash_balance"] = round(max(0.0, _cap_lim - sum(float(p.get("margin") or 0.0) for p in (_s.get("open_positions") or {}).values())), 2)
+                        _s["peak_equity"] = round(min(float(_s.get("peak_equity") or _cap_lim), _cap_lim), 2)
+                        _s["skimmed_to_pool"] = round(float(_s.get("skimmed_to_pool") or 0.0) + _skim, 2)
+                        atomic_write_json(_sp, _s)
+                        _v["initial_capital"] = round(_cap_lim, 2)
+                        _pc = round(_pc + _skim, 2)
+                        _cfg_dirty = True
+        if _cfg_dirty:
+            _cfg["pool_cash"] = _pc
+            atomic_write_json(CONFIG_FILE, _cfg)
 
     print("[%s] updated %d paper vaults" % (utc_now(), len(cfg["vaults"])), flush=True)
 
@@ -501,8 +568,8 @@ def build_vault_rotation_snapshot():
         addr = str(vc.get("address") or "")
         addr_lc = addr.lower()
         st = read_json(os.path.join(BASE_DIR, f"state_{code}.json"), {})
-        init_cap = float(st.get("initial_capital") or vc.get("initial_capital") or 1000.0)
-        eq = float(st.get("last_equity") or init_cap)
+        init_cap = float(st["initial_capital"]) if (st and st.get("initial_capital") is not None) else (float(vc["initial_capital"]) if vc.get("initial_capital") is not None else 1000.0)
+        eq = float(st["last_equity"]) if (st and st.get("last_equity") is not None) else init_cap
         roi_pct = round((eq - init_cap) / init_cap * 100.0, 2) if init_cap > 0 else 0.0
         mdd = float(st.get("max_drawdown_pct") or 0.0)
         entry_tvl = float(st.get("entry_tvl") or 0.0)
@@ -517,30 +584,28 @@ def build_vault_rotation_snapshot():
         pinned = code in PINNED_VAULT_CODES
 
         reasons = []
-        severity = "ok"
+        severity = "pinned" if pinned else "ok"
+        if mdd >= 8.0:
+            severity = "warn" if pinned else "retire"
+            reasons.append(f"模拟回撤 {mdd:.1f}% >= 8%")
+        if entry_tvl > 0 and tvl_chg_pct <= -40.0:
+            severity = "warn" if pinned else "retire"
+            reasons.append(f"TVL骤降 {tvl_chg_pct:.1f}%")
+        if not pinned and leader_frac is not None and float(leader_frac) < 3.0:
+            severity = "retire"
+            reasons.append(f"主理人自投 {float(leader_frac):.1f}% < 3%")
+        if allow_dep is False:
+            if severity in ("ok", "pinned"):
+                severity = "warn"
+            reasons.append("已关闭存入")
+        if not pinned and m_ret is not None and float(m_ret) < 0 and rk_idx is None:
+            if severity == "ok":
+                severity = "warn"
+            reasons.append(f"30D转负({float(m_ret):+.1f}%)且跌出榜")
         if pinned:
-            severity = "pinned"
-            reasons.append("官方做市压舱石 · 免轮换")
-        else:
-            if mdd >= 8.0:
-                severity = "retire"
-                reasons.append(f"模拟回撤 {mdd:.1f}% >= 8%")
-            if entry_tvl > 0 and tvl_chg_pct <= -40.0:
-                severity = "retire"
-                reasons.append(f"TVL骤降 {tvl_chg_pct:.1f}%")
-            if leader_frac is not None and float(leader_frac) < 3.0:
-                severity = "retire"
-                reasons.append(f"主理人自投 {float(leader_frac):.1f}% < 3%")
-            if allow_dep is False:
-                if severity == "ok":
-                    severity = "warn"
-                reasons.append("已关闭存入")
-            if m_ret is not None and float(m_ret) < 0 and rk_idx is None:
-                if severity == "ok":
-                    severity = "warn"
-                reasons.append(f"30D转负({float(m_ret):+.1f}%)且跌出榜")
-            if not reasons:
-                reasons.append("指标健康" + (f" · 稳健榜#{rk_idx}" if rk_idx else " · 观察中"))
+            reasons.insert(0, "官方做市压舱石 · 免轮换")
+        elif not reasons:
+            reasons.append("指标健康" + (f" · 稳健榜#{rk_idx}" if rk_idx else " · 观察中"))
 
         seats.append({
             "code": code,
@@ -596,72 +661,105 @@ def swap_vault_slot(code, new_address, new_name=None):
     new_address = str(new_address or "").strip()
     if code in PINNED_VAULT_CODES:
         return 400, {"ok": False, "error": f"{code} 为 HLP 压舱石，禁止轮换"}
-    if not new_address.startswith("0x") or len(new_address) < 20:
-        return 400, {"ok": False, "error": "无效的金库地址"}
+    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", new_address):
+        return 400, {"ok": False, "error": "无效的 42 位以太坊金库地址"}
 
-    cfg = ensure_config()
-    vaults = cfg.get("vaults") or []
-    target = None
-    for v in vaults:
-        if v.get("code") == code:
-            target = v
-        elif str(v.get("address") or "").lower() == new_address.lower():
-            return 409, {"ok": False, "error": f"目标金库已在席位 {v.get('code')} 中"}
-    if target is None:
-        return 404, {"ok": False, "error": f"未找到席位 {code}"}
-
-    # Resolve nice display name from rank file if not provided
     rk = read_json(RANK_FILE, {"vaults": []})
-    full_name = new_name
-    for rv in rk.get("vaults") or []:
-        if str(rv.get("address") or "").lower() == new_address.lower():
-            full_name = rv.get("name") or full_name
-            break
-    full_name = (full_name or new_address[:10]).strip()
-    short_name = full_name[:22]
+    rk_match = next((rv for rv in (rk.get("vaults") or []) if str(rv.get("address") or "").lower() == new_address.lower()), None)
+    if not rk_match:
+        return 400, {"ok": False, "error": "目标金库不在最新过线候选榜（hl_vault_rank.json）中，拒绝换库"}
+    if rk_match.get("allow_dep") is False:
+        return 400, {"ok": False, "error": "目标金库已关闭存入，拒绝换库"}
 
-    # Central MOM pool conservation: sweep old vault equity into pool_cash, allocate 0.75x probation cap
-    st_path = os.path.join(BASE_DIR, f"state_{code}.json")
-    old_st = read_json(st_path, {})
-    old_eq = round(float(old_st.get("last_equity") or target.get("initial_capital") or 1000.0), 2)
-    other_eq = 0.0
-    for v in vaults:
-        if v.get("code") == code:
-            continue
-        ost = read_json(os.path.join(BASE_DIR, f"state_{v['code']}.json"), {})
-        other_eq += float(ost.get("last_equity") or v.get("initial_capital") or 1000.0)
-    avail_cash = round(float(cfg.get("pool_cash") or 0.0) + old_eq, 2)
-    pool_nav = other_eq + avail_cash
-    n_slots = max(len(vaults), 1)
-    target_cap = round((pool_nav / n_slots) * PROBATION_RATIO, 2)
-    new_cap = round(min(avail_cash, max(target_cap, min(avail_cash, 100.0))), 2)
-    cfg["pool_cash"] = round(avail_cash - new_cap, 2)
-    cfg["capital_model"] = "mom_central_pool_v2"
-    cfg.setdefault("total_fixed_capital", 6000.0)
+    with _vault_lock():
+        cfg = ensure_config()
+        vaults = cfg.get("vaults") or []
+        target = None
+        for v in vaults:
+            if v.get("code") == code:
+                target = v
+            elif str(v.get("address") or "").lower() == new_address.lower():
+                return 409, {"ok": False, "error": f"目标金库已在席位 {v.get('code')} 中"}
+        if target is None:
+            return 404, {"ok": False, "error": f"未找到席位 {code}"}
+        if str(target.get("address") or "").lower() == new_address.lower():
+            return 400, {"ok": False, "error": f"{code} 当前已是该金库，禁止同库重置"}
 
-    old_info = {
-        "ts": utc_now(),
-        "code": code,
-        "old_name": target.get("name"),
-        "old_address": target.get("address"),
-        "old_equity": old_eq,
-        "new_capital": new_cap,
-        "pool_cash_after": cfg["pool_cash"],
-        "new_name": f"[HL金库] {short_name}",
-        "new_address": new_address,
-    }
+        full_name = (rk_match.get("name") or new_name or new_address[:10]).strip()
+        short_name = full_name[:22]
 
-    target["name"] = f"[HL金库] {short_name}"
-    target["vault_name"] = full_name
-    target["address"] = new_address
-    target["initial_capital"] = new_cap
-    atomic_write_json(CONFIG_FILE, cfg)
+        # Central MOM pool conservation: preserve exact 0.0 equity (never treat 0.0 as falsy!)
+        st_path = os.path.join(BASE_DIR, f"state_{code}.json")
+        old_st = read_json(st_path, {})
+        old_eq = round(
+            float(old_st["last_equity"]) if (isinstance(old_st, dict) and old_st.get("last_equity") is not None)
+            else (float(target["initial_capital"]) if target.get("initial_capital") is not None else 1000.0),
+            2,
+        )
+        other_eq = 0.0
+        for v in vaults:
+            if v.get("code") == code:
+                continue
+            ost = read_json(os.path.join(BASE_DIR, f"state_{v['code']}.json"), {})
+            oeq = float(ost["last_equity"]) if (isinstance(ost, dict) and ost.get("last_equity") is not None) else (float(v["initial_capital"]) if v.get("initial_capital") is not None else 1000.0)
+            other_eq += oeq
+        avail_cash = round(float(cfg.get("pool_cash") or 0.0) + old_eq, 2)
+        pool_nav = other_eq + avail_cash
+        n_slots = max(len(vaults), 1)
+        target_cap = round((pool_nav / n_slots) * PROBATION_RATIO, 2)
+        new_cap = round(min(avail_cash, max(target_cap, min(avail_cash, 100.0))), 2) if avail_cash > 0 else 0.0
+        cfg["pool_cash"] = round(avail_cash - new_cap, 2)
+        cfg["capital_model"] = "mom_central_pool_v2"
+        cfg.setdefault("total_fixed_capital", 6000.0)
 
-    # Clear old state file so next update initializes entry_wealth cleanly with new_cap
-    if os.path.exists(st_path):
-        os.remove(st_path)
-    with open(SWAP_LOG_FILE, "a", encoding="utf-8") as lf:
-        lf.write(json.dumps(old_info, ensure_ascii=False) + "\n")
+        old_info = {
+            "ts": utc_now(),
+            "code": code,
+            "old_name": target.get("name"),
+            "old_address": target.get("address"),
+            "old_equity": old_eq,
+            "new_capital": new_cap,
+            "pool_cash_after": cfg["pool_cash"],
+            "new_name": f"[HL金库] {short_name}",
+            "new_address": new_address,
+        }
+
+        # Archive old state instead of deleting history, then seed clean fresh state BEFORE committing config
+        if os.path.exists(st_path):
+            arch_dir = os.path.join(BASE_DIR, "vault_history")
+            os.makedirs(arch_dir, exist_ok=True)
+            shutil.copy2(st_path, os.path.join(arch_dir, f"state_{code}_{int(time.time())}.json"))
+
+        fresh_st = {
+            "source": "hyperliquid_vault",
+            "version": 1.1,
+            "leader_code": code,
+            "leader_name": f"[HL金库] {short_name}",
+            "vault_name": full_name,
+            "vault_address": new_address,
+            "started_at": utc_now(),
+            "initial_capital": new_cap,
+            "original_slot_capital": new_cap,
+            "cash_balance": new_cap,
+            "last_equity": new_cap,
+            "peak_equity": new_cap,
+            "max_drawdown_pct": 0.0,
+            "total_realized_pnl": 0.0,
+            "total_fees": 0.0,
+            "wins": 0,
+            "losses": 0,
+            "open_positions": {},
+        }
+        atomic_write_json(st_path, fresh_st)
+
+        target["name"] = f"[HL金库] {short_name}"
+        target["vault_name"] = full_name
+        target["address"] = new_address
+        target["initial_capital"] = new_cap
+        atomic_write_json(CONFIG_FILE, cfg)
+
+        with open(SWAP_LOG_FILE, "a", encoding="utf-8") as lf:
+            lf.write(json.dumps(old_info, ensure_ascii=False) + "\n")
 
     return 200, {
         "ok": True,
