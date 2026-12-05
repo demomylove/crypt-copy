@@ -178,7 +178,7 @@ HTML = r"""<!DOCTYPE html>
 <div class="card" style="overflow-x:auto;margin-top:6px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
     <div style="font-size:11px;color:var(--muted);">
-      <b>优胜涨薪实盘规则</b> · CEX：本任 ≥+15% 且当前回撤 ≤8% → <b>S级 1.50x</b>；≥+5% 且回撤 ≤6% → <b>A级 1.25x+</b>；亏3%/回撤8%/水下破均线2% → <b>C级 0.50x</b> ｜ DEX(HL)：≥+8% 且≥3平仓回撤≤3% → <b>S级 1.50x</b>；≥+3% 且≥2平仓回撤≤2.5% → <b>A级 1.25x</b>；亏2%/回撤4% → <b>C级 0.60x</b>（仍受硬止损/总敞口上限约束）
+      <b>优胜涨薪实盘规则</b> · CEX：本任 ≥+15% 且当前回撤 ≤8% → <b>S级 1.50x</b>；≥+5% 且回撤 ≤6% → <b>A级 1.25x+</b>；高盈利(≥+15%)回撤8~15% → <b>B级保盈 1.00x</b>；亏3%/普通回撤8%(高盈15%)/水下破均线2% → <b>C级 0.50x</b> ｜ DEX(HL)：≥+8% 且≥3平仓回撤≤3% → <b>S级 1.50x</b>；≥+3% 且≥2平仓回撤≤2.5% → <b>A级 1.25x</b>；亏2%/回撤4% → <b>C级 0.60x</b>（仍受硬止损/总敞口上限约束）
     </div>
     <div id="perfFilterBar" style="display:flex;gap:6px;flex-wrap:wrap;">
       <button class="btn perf-flt" data-flt="all" onclick="setPerfFilter('all')" style="padding:3px 9px;font-size:11px;border-color:#60a5fa;color:#93c5fd;">全部</button>

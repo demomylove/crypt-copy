@@ -230,7 +230,8 @@ def sync_pool():
             term_roi_pct = ((cur_eq - term_init) / term_init * 100.0) if term_init > 0 else 0.0
             n_closed = (int(st.get("wins") or 0) + int(st.get("losses") or 0)) if st else 0
             below_ma_underwater = (term_roi_pct < 0.0 and len(hist_eq) >= 5 and cur_eq < eq_ma * 0.98)
-            if term_roi_pct <= -3.0 or cur_dd >= 8.0 or below_ma_underwater:
+            c_dd_limit = 15.0 if term_roi_pct >= 15.0 else 8.0
+            if term_roi_pct <= -3.0 or cur_dd >= c_dd_limit or below_ma_underwater:
                 ec_mult = 0.50
                 perf_tier = "C"
                 perf_reason = "亏损/回撤降权(-50%)"
@@ -238,6 +239,10 @@ def sync_pool():
                 ec_mult = 1.50
                 perf_tier = "S"
                 perf_reason = "S级优胜涨薪(+50%)"
+            elif term_roi_pct >= 15.0:
+                ec_mult = 1.00
+                perf_tier = "B"
+                perf_reason = "高盈利高位保盈(回退1.0x)"
             elif term_roi_pct >= 5.0 and cur_dd <= 6.0:
                 ec_mult = 1.25
                 perf_tier = "A"
@@ -286,6 +291,8 @@ def sync_pool():
             if pt in ("S", "A"):
                 eff = round(max(ec, min(ec * rp_clamped, 1.50)), 2)
             elif pt == "NEW":
+                eff = 1.00
+            elif pt == "B" and tr >= 15.0:
                 eff = 1.00
             elif pt == "B" and tr <= 0.0:
                 eff = round(max(0.75, min(ec * rp_clamped, 1.00)), 2)
