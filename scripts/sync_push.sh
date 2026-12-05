@@ -25,6 +25,14 @@ for f in /home/opc/okx-copywatch/*.py; do
   cp -a "$f" "$REPO/dashboard/$(basename "$f")"
 done
 
+# 1b) Sync sanitized US Stock 13F/Form4 & IBKR Paper module (strictly whitelist; NEVER copy ibkr.env or *.json)
+mkdir -p "$REPO/us-stock-radar"
+rm -f "$REPO"/us-stock-radar/*.py "$REPO"/us-stock-radar/docker-compose.yml "$REPO"/us-stock-radar/ibkr.env.example
+for f in /home/opc/us-stock-radar/*.py /home/opc/us-stock-radar/docker-compose.yml /home/opc/us-stock-radar/ibkr.env.example; do
+  [ -f "$f" ] || continue
+  cp -a "$f" "$REPO/us-stock-radar/$(basename "$f")"
+done
+
 # 2) Export sanitized systemd templates (timers & core services, stripping any secret/mark values)
 rm -f "$REPO"/systemd/user/* "$REPO"/systemd/system/*
 for u in okx-multi-scout.service okx-multi-scout.timer okx-bybit-sync.service okx-bybit-sync.timer okx-gate-sync.service okx-gate-sync.timer \
@@ -34,7 +42,9 @@ for u in okx-multi-scout.service okx-multi-scout.timer okx-bybit-sync.service ok
   [ -f "$src" ] && sed -E 's/(WEBHOOK|TOKEN|SECRET|PASS|KEY)=.*/\1=***REDACTED***/Ig' "$src" > "$REPO/systemd/user/$u"
 done
 for u in okx-web.service hl-paper-copy.service hl-resonance-copy.service hl-vault-paper.service \
-         hl-daily-pipeline.service hl-daily-pipeline.timer; do
+         hl-daily-pipeline.service hl-daily-pipeline.timer \
+         us-sec-radar.service us-sec-radar.timer us-ibkr-sync.service us-ibkr-sync.timer \
+         us-ibkr-rebalance.service us-ibkr-rebalance.timer; do
   src="/etc/systemd/system/$u"
   [ -f "$src" ] && sed -E 's/(WEBHOOK|TOKEN|SECRET|PASS|KEY)=.*/\1=***REDACTED***/Ig' "$src" > "$REPO/systemd/system/$u"
 done
@@ -54,7 +64,7 @@ bad = []
 for p in repo.rglob("*"):
     if ".git" in p.parts or not p.is_file() or p.name == "sync_push.sh":
         continue
-    if p.suffix not in (".py", ".sh", ".service", ".timer", ".md", ".example", ".json"):
+    if p.suffix not in (".py", ".sh", ".service", ".timer", ".md", ".example", ".json", ".yml", ".yaml"):
         continue
     for idx, ln in enumerate(p.read_text(errors="ignore").splitlines(), 1):
         for name, rx in patterns:
@@ -67,7 +77,7 @@ print("Secret scan PASS (0 leaks)")
 PYSCAN
 
 # 4) Syntax check all Python files
-python3 -m py_compile "$REPO"/engines/*.py "$REPO"/dashboard/*.py
+python3 -m py_compile "$REPO"/engines/*.py "$REPO"/dashboard/*.py "$REPO"/us-stock-radar/*.py
 echo "py_compile PASS"
 
 # 5) Git add / commit / push

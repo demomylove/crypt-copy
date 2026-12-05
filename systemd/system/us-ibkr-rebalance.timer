@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly Monday US Open IBKR Paper Rebalance
+
+[Timer]
+OnCalendar=Mon *-*-* 14:35:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

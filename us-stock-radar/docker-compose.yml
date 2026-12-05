@@ -1,0 +1,17 @@
+services:
+  ib-gateway-paper:
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    container_name: ib-gateway-paper
+    restart: unless-stopped
+    env_file:
+      - ./ibkr.env
+    environment:
+      TRADING_MODE: paper
+      TWS_ACCEPT_INCOMING: accept
+      READ_ONLY_API: "no"
+      TIME_ZONE: America/New_York
+      AUTO_RESTART_TIME: "23:45 PM"
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+    ports:
+      - "127.0.0.1:4002:4004"
+    mem_limit: 1536m

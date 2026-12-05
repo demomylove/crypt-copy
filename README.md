@@ -1,6 +1,6 @@
 # crypt-copy · 多交易所合约跟单模拟盘 & MOM 绩效轮换框架
 
-一套开源的**多交易所合约跟单模拟盘与 MOM（Manager of Managers）绩效管理框架**，覆盖主流 CEX（OKX、Binance、Bybit、Bitget）以及链上 DEX（Hyperliquid 单人 / 共振策略 / 金库），用于研究和回测「多渠道候选筛选 → 持仓透明度核验 → 隔离账本模拟跟单 → 跨平台绩效评比 → 动态仓位奖惩 → 轮换淘汰与复评回流」的完整投研流程。
+一套开源的**多交易所合约跟单模拟盘与 MOM（Manager of Managers）绩效管理框架**，覆盖 5 家主流 CEX（OKX、Binance、Bybit、Bitget、Gate）、链上 DEX（Hyperliquid 单人 / 共振策略 / 金库）以及美股公开信号模块（SEC EDGAR 13F 顶级机构共振 + Form 4 高管增持 + IBKR 模拟盘自动跟投），用于研究和回测「多渠道候选筛选 → 持仓透明度核验 → 隔离账本模拟跟单 → 跨平台绩效评比 → 动态仓位奖惩 → 轮换淘汰与复评回流」的完整投研流程。
 
 > **免责声明与安全说明**：本项目仅供策略研究与模拟盘验证，不构成任何投资建议。仓库仅包含纯源码与配置模板；所有运行时密钥（`*.env`）、模拟账本数据、数据库与日志均与代码隔离，由 `.gitignore` 及提交前扫描脚本自动拦截。
 
@@ -11,17 +11,16 @@
 ```text
   多渠道交易员筛选雷达（定时更新）              模拟跟单执行引擎（独立隔离账本）
   ├─ CEX 公开榜单筛选 & 持仓可见性核验        ├─ CEX 多席位固定资金池（席位继承制）
-  │   (OKX / Binance / Bybit / Bitget)       │   ├─ bot.py          (OKX)
-  └─ DEX 链上地址分层筛选 & 聪明钱雷达        │   ├─ binance_bot.py  (Binance)
-      (Hyperliquid / Hyperdash)              │   ├─ bybit_bot.py    (Bybit)
-                     │                       │   └─ bitget_bot.py   (Bitget)
-                     ▼                       ├─ DEX 单人跟单引擎：hl_paper_bot.py
-          统一 100 分制 S/A/B/C 候补池        ├─ DEX 共振策略引擎：hl_resonance_bot.py
-                     │                       └─ DEX 金库模拟引擎：hl_vault_monitor.py
-                     │                                     │
-                     └─────────────► Web 监控看板 ◄─────────┘
+  │   (OKX / Binance / Bybit / Bitget / Gate)│   ├─ bot.py          (OKX)
+  ├─ DEX 链上地址分层筛选 & 聪明钱雷达        │   ├─ binance_bot.py  (Binance)
+  │   (Hyperliquid / Hyperdash)              │   ├─ bybit_bot.py    (Bybit)
+  └─ 美股公开信号雷达（SEC EDGAR 官方免费）   │   └─ bitget_bot.py   (Bitget)
+      (13F 顶级大佬共振 + Form 4 高管增持)    ├─ DEX 引擎：hl_paper_bot / resonance / vault
+                     │                       └─ 美股引擎：us-stock-radar (IBKR Paper API)
+                     ▼                                     │
+        统一 v2 百分制 S/A/B/C 候补评分 ──► Web 监控看板 ◄─┘
                                   dashboard/dashboard.py
-                        总盈亏与持仓结构饼图 · 全员绩效榜 · 人工审批
+                     暗黑量化 7-Tab 导航 · 全盘饼图 · 绩效榜 · 审批
 ```
 
 ---
@@ -31,7 +30,8 @@
 | 目录 / 文件 | 说明 |
 |---|---|
 | `engines/` | 交易模拟引擎、多渠道筛选雷达、风控账本、资金池及轮换审批脚本 |
-| `dashboard/` | Web 实时监控看板及辅助行情采集模块 |
+| `dashboard/` | Web 实时监控看板（暗黑量化 7-Tab 导航）及辅助行情采集模块 |
+| `us-stock-radar/` | 美股 SEC 13F 共振 + Form 4 高管增持扫描器、ARM64 IB Gateway Compose 与 IBKR Paper 自动调仓引擎 |
 | `systemd/` | 脱敏后的服务与定时任务配置模板（`system/` 与 `user/`，部署时按需替换路径与环境） |
 | `config/` | 环境变量示例模板 `webhook.env.example`（推送通知等配置） |
 | `scripts/sync_push.sh` | 代码同步、敏感信息扫描、语法校验与推送脚本 |
@@ -39,7 +39,8 @@
 
 ### 核心模块说明
 - **跟单执行**：`bot.py`（OKX）、`binance_bot.py`（Binance）、`bybit_bot.py`（Bybit，基于浏览器容器 CDP 与文件锁串行采集，多源行情聚合定价）、`bitget_bot.py`（Bitget 直连公开行情与持仓）、`hl_paper_bot.py`（Hyperliquid 单人跟单）、`hl_resonance_bot.py`（多人共振策略）、`hl_vault_monitor.py`（链上金库筛选与 1:1 模拟对照）。
-- **候选筛选**：`multi_channel_scout.py`（多渠道榜单雷达，支持单渠道异常时保留上次有效缓存）、`bybit_sync.py` + `bybit_cdp_pull.py`（Bybit 榜单同步与持仓透明度核验）、`hl_leader_scan.py` + `hl_criteria.py`（Hyperliquid 分层筛选标准）。
+- **候选筛选（v2 统一百分制评分）**：`multi_channel_scout.py`（5 渠道榜单雷达，支持单渠道异常保底缓存）、`bybit_sync.py` + `bybit_cdp_pull.py`、`gate_cdp_pull.py`、`hl_leader_scan.py` + `hl_criteria.py`；CEX / DEX / 金库三端统一采用 v2 科学评分（周期折价卡玛、3% 回撤保底、真实规模/跟单人数/存活天数加权、剔除免费常数偏置）。
+- **美股公开信号与模拟盘**：`us-stock-radar/sec_radar.py`（直连 SEC EDGAR 官方接口，零 API Key 追踪 10 家顶级机构最新 13F 重仓共振与近 2 日 Form 4 公开市场高管真金增持）、`ibkr_resonance_bot.py`（通过 IBKR 原生 CUSIP 解析并自动去重同公司双类股，按 1.0x 无杠杆等权在 IBKR Paper `DU*` 模拟盘执行幂等调仓）、`ibkr_bridge.py` + `docker-compose.yml`（支持 ARM64/AMD64 的本地只读端口 IB Gateway 模拟盘容器）。
 - **MOM 绩效与风控**：`okx_pool_engine.py`（固定资金池、动态绩效倍率、跨所补位、分级冷却与末位挑战者检测）、`okx_approval.py`（联合候补池、人工审批上下岗、退役复评回收）、`hl_rebalance.py` + `hl_approval.py` + `hl_ledger.py` + `hl_risk.py`（DEX 体检预警与跨进程原子风控锁）。
 
 ---
@@ -56,8 +57,8 @@
 
 ### 2. MOM 绩效与轮换闭环
 - **动态仓位奖惩（优胜涨薪 / 回撤降权）**：
-  - **CEX 资金池**：按本任收益率与当前回撤分档——S 级 `1.50x`、A 级 `1.25x+`、B 级/新人封顶 `1.00x`（亏损不放大）、C 级 `0.50x`（触发本任亏损/回撤/水下破均线阈值时自动缩仓），仍严格受总敞口与止损硬上限约束。
-  - **DEX 单人**：按实盘收益率、回撤及平仓样本数动态计算 `0.60x ~ 1.50x` 仓位倍率，单仓/总仓上限随倍率在安全区间内弹性缩放。
+  - **CEX 资金池**：按本任收益率与当前回撤分档——S 级 `1.50x`、A 级 `1.25x+`、高盈利（`≥+15%`）在 `8%~15%` 浮盈回撤区间平滑回退 B 级 `1.00x` 高位保盈、新人封顶 `1.00x`、C 级 `0.50x`（触发亏损/深回撤/水下破均线时自动缩仓），仍严格受总敞口与止损硬上限约束。
+  - **DEX 单人**：按实盘收益率、回撤及平仓样本数动态计算 `0.60x ~ 1.50x` 仓位倍率；仅轮询活跃 DEX（主盘 + `xyz` HIP-3，大幅降低限频风险），子 DEX 瞬时异常时跳过平仓与锁解除判定，杜绝 429 假性平仓；入池按完整链上地址强去重。
 - **双轨淘汰机制**：
   - **底线风控淘汰**：触及净值硬止损、高回撤或链上风格漂移（高频刷单、高杠杆、权益骤降等）时触发预警或熔断。
   - **周度末位挑战者提醒（人工确认）**：在岗满 `14` 天位列末位且收益低于 `+2%`（或连续 `10` 天 0 持仓 0 平仓），且候补池存在 `S/A` 档公开持仓挑战者时，发出换防建议（每周限提醒 1 席，不自动强踢未违纪席位）。
@@ -65,11 +66,16 @@
 
 ---
 
-## 四、Web 监控看板功能
+## 四、Web 监控看板功能（7-Tab 暗黑量化终端）
 
-1. **顶部总览双栏**：左侧汇总全盘总本金、总权益、累计/本任盈亏（已实现/浮盈/手续费）及分板块表现；右侧内置纯 SVG **全盘持仓结构饼图**，支持按 `币种` / `多空比` / `板块` 一键切换并展示净敞口与保证金占用。
-2. **全员绩效评比榜**：将 CEX 单人、DEX 单人、共振策略与链上金库纳入同一排行榜横向对比，展示实盘倍率、综合绩效分、回撤、胜负与手续费磨损，支持按板块筛选。
-3. **轮换审批与候选雷达**：支持 DEX / CEX 一键审批上下岗、末位挑战者提示条、默认折叠的历史退役归档表，以及多渠道交易员筛选雷达与链上金库长周期排雷表。
+吸顶导航栏提供 **7 个独立 Tab**（支持 URL Hash 记忆与数字键 `1`–`7` 快捷切换），告别超长单页滚动：
+1. **`📊 总览 & 评比`**：顶部 2×2 总盈亏/总本金 KPI + 纯 SVG **全盘持仓结构饼图**（按币种 / 多空比 / 板块切换）+ **全员绩效评比榜**（跨 CEX / DEX / 共振 / 金库横向 PK）+ 模拟盘净值曲线。
+2. **`🏦 CEX (5所)`**：5 家 CEX 固定总资金池、本周末位挑战者提醒、人工上下岗审批、v2 候补池与默认折叠的退役归档池。
+3. **`⚡ DEX 单人`**：Hyperliquid 单人席位体检、组合总敞口、v2 联合候补池（HL 扫描 + Hyperdash 统一口径）。
+4. **`🏛️ HL 金库`**：在位金库健康体检与一键换库、全网长周期排雷 v2 排行榜。
+5. **`🇺🇸 美股 IBKR`**：IBKR 模拟盘实时持仓/挂单监控、SEC 13F 顶级机构共振池、Form 4 高管公开市场增持列表。
+6. **`🔭 招人雷达`**：Binance / Bitget / Hyperdash / Bybit / Gate 五渠道候选雷达。
+7. **`🧾 持仓 & 流水`**：全盘模拟盘当前持仓明细与历史开平仓流水。
 
 ---
 

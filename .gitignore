@@ -26,3 +26,7 @@ retired_leaders.json
 __pycache__/
 *.pyc
 .DS_Store
+ibkr.env
+us_radar.json
+ibkr_paper_state.json
+.venv/

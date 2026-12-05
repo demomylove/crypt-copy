@@ -1,0 +1,9 @@
+[Unit]
+Description=US Stock SEC EDGAR 13F Resonance & Form 4 Insider Radar
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=opc
+WorkingDirectory=/home/opc/us-stock-radar
+ExecStart=/home/opc/us-stock-radar/.venv/bin/python /home/opc/us-stock-radar/sec_radar.py
