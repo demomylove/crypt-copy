@@ -2161,8 +2161,9 @@ async function loadAll() {
       ? lh.margin_over_own_capital
       : a.ps.leader_margin_ratio;
     if (!own || mr === null || mr === undefined) {
-      const isBy = String(a.ps.leader_code || '').startsWith('BY_');
-      return `<div class="kpi-sub" style="color:var(--muted)">${isBy ? '定额比例跟单（Bybit 不公开自有本金）' : '带单员本金 待同步'}</div>`;
+      const lc = String(a.ps.leader_code || '');
+      const fixedEx = lc.startsWith('BY_') ? 'Bybit' : (lc.startsWith('BG_') ? 'Bitget' : (lc.startsWith('GT_') ? 'Gate' : ''));
+      return `<div class="kpi-sub" style="color:var(--muted)">${fixedEx ? ('定额比例跟单（15%总预算/8%单笔 · ' + fixedEx + ' 不公开自有本金）') : '带单员本金 待同步'}</div>`;
     }
     const pct = Number(mr) * 100;
     const cls = pct >= 60 ? 'down' : (pct >= 30 ? 'warn' : 'up');
@@ -2339,7 +2340,7 @@ async function loadAll() {
         : '';
       return `
       <div class="card" style="${ps.halted ? 'border-color:rgba(248,113,113,0.45);' : ''}">
-        <div class="kpi-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span>${ps.leader_name || '-'}</span>${statusChip}</div>
+        <div class="kpi-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span>${(() => { const nm = String(ps.leader_name || "-"); const lc = String(ps.leader_code || ""); return (!nm.startsWith("[") && !lc.startsWith("HL_") && !lc.startsWith("BN_") && !lc.startsWith("BY_") && !lc.startsWith("BG_") && !lc.startsWith("GT_")) ? ("[OKX] " + nm) : nm; })()}</span>${statusChip}</div>
         <div class="kpi-val ${a.termRoi>=0?'up':'down'}">${fmt(a.eq,2)} U</div>
         <div class="kpi-sub"><b class="${a.termPnl>=0?'up':'down'}">${a.termPnl>=0?'+':''}${fmt(a.termPnl,2)} U (${a.termRoi>=0?'+':''}${fmt(a.termRoi,2)}%)</b> · 浮盈 <span class="${a.upl>=0?'up':'down'}">${a.upl>=0?'+':''}${fmt(a.upl,2)} U</span>${skimPart}${legacyPart}</div>
         <div class="kpi-sub">名义 ${fmt(a.notional,0)} U · <b class="${a.notional/a.eq>3?'warn':''}">${fmt(a.notional/Math.max(a.eq,1),2)}x 权益</b> · 保证金 ${fmt(a.locked,0)} U</div>
