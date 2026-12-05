@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly Sunday 20:00 CST
+
+[Timer]
+OnCalendar=Sun *-*-* 20:00:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

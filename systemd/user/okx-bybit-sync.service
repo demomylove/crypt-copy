@@ -1,0 +1,9 @@
+[Unit]
+Description=Sync Bybit CopyTrade Leaderboard via muse-chromium CDP
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/opc/okx-paper-copy
+ExecStart=/usr/bin/python3 /home/opc/okx-paper-copy/bybit_sync.py
+TimeoutStartSec=360

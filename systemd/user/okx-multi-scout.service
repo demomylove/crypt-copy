@@ -1,0 +1,11 @@
+[Unit]
+Description=Multi-channel CEX/HL trader scout (Binance positionShow=True + Hyperdash)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/opc/okx-paper-copy
+ExecStart=/usr/bin/python3 /home/opc/okx-paper-copy/multi_channel_scout.py
+StandardOutput=append:/home/opc/okx-paper-copy/multi_scout.log
+StandardError=append:/home/opc/okx-paper-copy/multi_scout.log
+TimeoutStartSec=300

@@ -1,0 +1,28 @@
+# Secrets & credentials
+*.env
+!*.env.example
+*.pem
+*.key
+*_rsa
+
+# Runtime states, ledgers, logs, caches
+state*.json
+trades*.jsonl
+okx_pool.json
+hl_leaders.json
+hl_leader_scan.json
+hl_rebalance.json
+hl_vault_rank.json
+multi_scout.json
+bybit_leaders_raw.json
+retired_leaders.json
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.jsonl
+*.bak
+*.pre-*
+__pycache__/
+*.pyc
+.DS_Store

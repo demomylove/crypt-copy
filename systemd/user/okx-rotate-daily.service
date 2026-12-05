@@ -1,0 +1,12 @@
+[Unit]
+Description=OKX leader rotation scan (candidates / dry-streak / resurrection)
+After=network-online.target okx-rebalance-daily.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/opc/okx-paper-copy
+EnvironmentFile=/home/opc/okx-paper-copy/webhook.env
+ExecStart=/usr/bin/python3 /home/opc/okx-paper-copy/leader_rotate.py
+StandardOutput=append:/home/opc/okx-paper-copy/leader_rotate.log
+StandardError=append:/home/opc/okx-paper-copy/leader_rotate.log
+TimeoutStartSec=300

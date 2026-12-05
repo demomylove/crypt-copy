@@ -1,0 +1,18 @@
+[Unit]
+Description=Hyperliquid Paper Copy-Trading Engine v2 (okx-sjc)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opc
+Group=opc
+WorkingDirectory=/home/opc/okx-paper-copy
+ExecStart=/usr/bin/python3 /home/opc/okx-paper-copy/hl_paper_bot.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

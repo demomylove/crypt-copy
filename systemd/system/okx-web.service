@@ -1,0 +1,14 @@
+[Unit]
+Description=OKX Resonance & Market Real-time Web Dashboard
+After=network-online.target
+
+[Service]
+Type=simple
+User=opc
+Environment=OKX_WEB_PORT=9128
+ExecStart=/usr/bin/python3 /home/opc/okx-copywatch/dashboard.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=OKX books weekly ranking -> feishu
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/opc/okx-paper-copy
+EnvironmentFile=/home/opc/okx-paper-copy/webhook.env
+ExecStart=/usr/bin/python3 /home/opc/okx-paper-copy/rebalance.py --weekly
+StandardOutput=append:/home/opc/okx-paper-copy/rebalance.log
+StandardError=append:/home/opc/okx-paper-copy/rebalance.log

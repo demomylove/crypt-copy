@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Hyperliquid Serial Pipeline Daily (08:15 CST / 00:15 UTC)
+
+[Timer]
+OnCalendar=*-*-* 00:15:00 UTC
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

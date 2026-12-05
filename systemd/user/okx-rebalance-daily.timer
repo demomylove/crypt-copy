@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily 09:05 CST (staggered from 09:00 bot burst)
+
+[Timer]
+OnCalendar=*-*-* 09:05:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

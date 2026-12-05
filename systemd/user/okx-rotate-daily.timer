@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily OKX leader rotation scan at 09:10 CST
+
+[Timer]
+OnCalendar=*-*-* 09:10:00 Asia/Shanghai
+Persistent=true
+Unit=okx-rotate-daily.service
+
+[Install]
+WantedBy=timers.target

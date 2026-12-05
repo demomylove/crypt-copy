@@ -1,0 +1,13 @@
+[Unit]
+Description=Hyperliquid Serial Daily Pipeline (Scan -> Rebalance -> Weekly Pool Refresh)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=opc
+Group=opc
+WorkingDirectory=/home/opc/okx-paper-copy
+ExecStart=/usr/bin/bash /home/opc/okx-paper-copy/hl_daily_pipeline.sh
+StandardOutput=journal
+StandardError=journal
