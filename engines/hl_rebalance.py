@@ -37,7 +37,7 @@ DRIFT_MAX_HIP3_PCT = 0.75       # HIP-3/股票标的占比 > 75%（对齐 hl_cri
 
 STREAK_LOSS_N = 3               # 连续亏损 >= 3 笔
 STREAK_LOSS_DD_PCT = 5.0        # 且净值距初始/峰值回撤 > 5%
-SILENT_DAYS = 14                # 14 天 0 新开仓
+SILENT_DAYS = 7                # 14 天 0 新开仓
 SLIP_WARN_BP = 30.0             # 近 10 笔平均滑点 > 30 bps
 MIN_AGE_DAYS_EVAL = 14          # 满 14 天或满 10 笔才参与周度排名
 MIN_TRADES_EVAL = 10
