@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 BASE_DIR = "/home/opc/okx-paper-copy"
 RANK_FILE = os.path.join(BASE_DIR, "hl_vault_rank.json")
 CONFIG_FILE = os.path.join(BASE_DIR, "hl_vault_config.json")
+PROBATION_RATIO = 0.75
+SINGLE_SLOT_CAP_RATIO = 0.25
 STATS_URL = "https://stats-data.hyperliquid.xyz/Mainnet/vaults"
 INFO_URL = "https://api.hyperliquid.xyz/info"
 UA = "Mozilla/5.0"
@@ -580,7 +582,9 @@ def build_vault_rotation_snapshot():
 
     return {
         "updated_at": rk.get("updated_at") or utc_now(),
-        "lockup_note": "HL 实盘金库有 4 天锁定期，建议低频（周/双周）按预警人工审批换库",
+        "lockup_note": "HL 用户金库锁定期 1 天（HLP 官方金库 4 天），换库走中央母池 0.75x 试岗拨款，建议低频按预警人工审批换库",
+        "pool_cash": round(float(cfg.get("pool_cash") or 0.0), 2),
+        "total_fixed_capital": float(cfg.get("total_fixed_capital") or 6000.0),
         "seats": seats,
         "backups": backups,
         "active_addresses": sorted(active_addrs),
@@ -616,16 +620,33 @@ def swap_vault_slot(code, new_address, new_name=None):
     full_name = (full_name or new_address[:10]).strip()
     short_name = full_name[:22]
 
-    # Inherit current paper equity from old slot state
+    # Central MOM pool conservation: sweep old vault equity into pool_cash, allocate 0.75x probation cap
     st_path = os.path.join(BASE_DIR, f"state_{code}.json")
     old_st = read_json(st_path, {})
-    inherited_cap = round(float(old_st.get("last_equity") or target.get("initial_capital") or 1000.0), 2)
+    old_eq = round(float(old_st.get("last_equity") or target.get("initial_capital") or 1000.0), 2)
+    other_eq = 0.0
+    for v in vaults:
+        if v.get("code") == code:
+            continue
+        ost = read_json(os.path.join(BASE_DIR, f"state_{v['code']}.json"), {})
+        other_eq += float(ost.get("last_equity") or v.get("initial_capital") or 1000.0)
+    avail_cash = round(float(cfg.get("pool_cash") or 0.0) + old_eq, 2)
+    pool_nav = other_eq + avail_cash
+    n_slots = max(len(vaults), 1)
+    target_cap = round((pool_nav / n_slots) * PROBATION_RATIO, 2)
+    new_cap = round(min(avail_cash, max(target_cap, min(avail_cash, 100.0))), 2)
+    cfg["pool_cash"] = round(avail_cash - new_cap, 2)
+    cfg["capital_model"] = "mom_central_pool_v2"
+    cfg.setdefault("total_fixed_capital", 6000.0)
+
     old_info = {
         "ts": utc_now(),
         "code": code,
         "old_name": target.get("name"),
         "old_address": target.get("address"),
-        "old_equity": inherited_cap,
+        "old_equity": old_eq,
+        "new_capital": new_cap,
+        "pool_cash_after": cfg["pool_cash"],
         "new_name": f"[HL金库] {short_name}",
         "new_address": new_address,
     }
@@ -633,10 +654,10 @@ def swap_vault_slot(code, new_address, new_name=None):
     target["name"] = f"[HL金库] {short_name}"
     target["vault_name"] = full_name
     target["address"] = new_address
-    target["initial_capital"] = inherited_cap
+    target["initial_capital"] = new_cap
     atomic_write_json(CONFIG_FILE, cfg)
 
-    # Clear old state file so next update initializes entry_wealth cleanly with inherited_cap
+    # Clear old state file so next update initializes entry_wealth cleanly with new_cap
     if os.path.exists(st_path):
         os.remove(st_path)
     with open(SWAP_LOG_FILE, "a", encoding="utf-8") as lf:
@@ -644,7 +665,7 @@ def swap_vault_slot(code, new_address, new_name=None):
 
     return 200, {
         "ok": True,
-        "message": f"已将 {code} 换库为 {short_name}（继承资金 {inherited_cap:.2f} U），正在拉取链上净值…",
+        "message": f"已将 {code} 换库为 {short_name}（旧库回池 {old_eq:.2f} U → 试岗拨款 {new_cap:.2f} U · 中央现金池 {cfg['pool_cash']:.2f} U）",
         "swap": old_info,
     }
 
