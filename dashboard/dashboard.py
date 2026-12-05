@@ -64,60 +64,166 @@ HTML = r"""<!DOCTYPE html>
 <title>多交易所跟单模拟盘 · MOM 绩效看板</title>
 <style>
   :root {
-    --bg: #0b0e14; --card: #131823; --border: #222a3a; --text: #e6edf3;
-    --muted: #8b949e; --green: #22c55e; --red: #ef4444; --purple: #a855f7;
-    --blue: #3b82f6; --orange: #f59e0b;
+    --bg: #0f131d;
+    --surface-nav: rgba(23, 28, 37, 0.92);
+    --card: #171c25;
+    --card-elev: #1b2029;
+    --card-hover: #222836;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(173, 198, 255, 0.28);
+    --text: #dfe2f0;
+    --muted: #94a3b8;
+    --green: #4ae176;
+    --red: #f87171;
+    --purple: #c084fc;
+    --blue: #4d8eff;
+    --primary-hi: #adc6ff;
+    --orange: #ffb95f;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 18px; max-width: 1280px; margin: 0 auto; }
-  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
-  h1 { font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); display: inline-block; }
-  .meta { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .user-chip { display: inline-flex; align-items: center; gap: 6px; background: #1a2233; border: 1px solid var(--border); padding: 4px 10px 4px 5px; border-radius: 999px; font-size: 12px; color: var(--text); }
-  button { background: #1f2937; color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; }
-  button:hover { border-color: var(--blue); }
-  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 18px; }
-  .top-hero { display: grid; grid-template-columns: 1.55fr 1fr; gap: 12px; margin-bottom: 18px; align-items: stretch; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* Stitch Sticky Command Bar */
+  .top-nav {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    background: var(--surface-nav);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .top-nav-inner {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-wrap { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .brand-icon {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: rgba(77, 142, 255, 0.14);
+    border: 1px solid rgba(173, 198, 255, 0.30);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--primary-hi); font-size: 14px; font-weight: 700;
+  }
+  h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; color: var(--text); }
+  .live-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px;
+    background: rgba(74, 225, 118, 0.10);
+    border: 1px solid rgba(74, 225, 118, 0.25);
+    color: var(--green); font-size: 11px; font-weight: 500;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); display: inline-block; }
+  .main-tabs {
+    display: flex; align-items: center; gap: 4px; overflow-x: auto;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .main-tabs::-webkit-scrollbar { display: none; }
+  .main-tab {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    color: var(--muted);
+    padding: 8px 11px 7px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color .15s, border-color .15s;
+  }
+  .main-tab:hover { color: var(--text); border-bottom-color: rgba(173, 198, 255, 0.35); }
+  .main-tab.active {
+    color: var(--primary-hi);
+    border-bottom-color: var(--blue);
+    font-weight: 600;
+  }
+  .meta { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .user-chip { display: inline-flex; align-items: center; gap: 6px; background: #1e2433; border: 1px solid var(--border); padding: 3px 9px 3px 5px; border-radius: 999px; font-size: 12px; color: var(--text); }
+  button {
+    background: #1f2533;
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 6px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    transition: border-color .15s, background .15s;
+  }
+  button:hover { border-color: var(--border-strong); background: #262d3d; }
+  .main-wrap { max-width: 1480px; margin: 0 auto; padding: 18px 20px 36px; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; animation: paneFade .16s ease-out; }
+  @keyframes paneFade { from { opacity: 0.4; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 16px; }
+  .top-hero { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; margin-bottom: 18px; align-items: stretch; }
   .top-hero .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 0; }
-  .pie-wrap { display: flex; align-items: center; gap: 14px; margin-top: 6px; }
-  .pie-leg { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
-  .pie-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .pie-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
-  @media (max-width: 1080px) { .top-hero { grid-template-columns: 1fr; } }
-  @media (max-width: 640px) { .top-hero .grid-4 { grid-template-columns: 1fr; } .pie-wrap { flex-direction: column; align-items: flex-start; } }
-  .paper-cols-3 { display: flex; flex-direction: column; gap: 14px; margin-bottom: 18px; }
+  .pie-wrap { display: flex; align-items: center; gap: 16px; margin-top: 8px; }
+  .pie-leg { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+  .pie-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-variant-numeric: tabular-nums; }
+  .pie-dot { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; display: inline-block; }
+  @media (max-width: 1080px) { .top-hero { grid-template-columns: 1fr; } .top-nav-inner { padding: 10px 14px; } .main-wrap { padding: 14px; } }
+  @media (max-width: 640px) { .top-hero .grid-4 { grid-template-columns: 1fr; } .pie-wrap { flex-direction: column; align-items: flex-start; } .live-pill { display: none; } }
+
+  .paper-cols-3 { display: flex; flex-direction: column; gap: 14px; margin-bottom: 16px; }
   .paper-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .paper-row-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-  .paper-col-head { font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 8px; background: #161d2b; border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .paper-col-head { font-size: 13px; font-weight: 600; padding: 7px 12px; border-radius: 8px; background: #141923; border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
   @media (max-width: 900px) { .paper-row-grid { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-  .kpi-label { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
-  .kpi-val { font-size: 22px; font-weight: 700; }
-  .kpi-sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  .section-title { font-size: 15px; font-weight: 600; margin: 18px 0 10px; display: flex; align-items: center; gap: 8px; }
+
+  .card {
+    background: var(--card-elev);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    transition: border-color .15s;
+  }
+  .top-hero .card:hover { border-color: var(--border-strong); }
+  .kpi-label { color: var(--muted); font-size: 12px; margin-bottom: 6px; font-weight: 500; }
+  .kpi-val { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; font-family: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, monospace; }
+  .kpi-sub { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .section-title { font-size: 15px; font-weight: 600; margin: 16px 0 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--text); }
+  .tab-pane > .section-title:first-child { margin-top: 2px; }
+
   .res-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
-  .res-card { background: linear-gradient(135deg, #1b132a, #131823); border: 1px solid #4c2a7a; border-radius: 12px; padding: 14px; }
-  .copy-card { background: linear-gradient(135deg, #0f1d2e, #131823); border: 1px solid #1e3a5f; border-radius: 12px; padding: 14px; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-  .b-long { background: rgba(34,197,94,.16); color: var(--green); }
-  .b-short { background: rgba(239,68,68,.16); color: var(--red); }
-  .b-purple { background: rgba(168,85,247,.2); color: #d8b4fe; }
-  .b-blue { background: rgba(59,130,246,.2); color: #93c5fd; }
-  .avatar { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; border: 1px solid #2e3a52; flex-shrink: 0; background: #1e293b; }
-  .avatar-sm { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; border: 1px solid #2e3a52; flex-shrink: 0; background: #1e293b; }
+  .res-card { background: linear-gradient(135deg, rgba(168,85,247,0.12), var(--card-elev)); border: 1px solid rgba(192,132,252,0.30); border-radius: 12px; padding: 14px; }
+  .copy-card { background: linear-gradient(135deg, rgba(77,142,255,0.10), var(--card-elev)); border: 1px solid rgba(173,198,255,0.22); border-radius: 12px; padding: 14px; }
+
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .b-long { background: rgba(74, 225, 118, 0.14); color: var(--green); border: 1px solid rgba(74, 225, 118, 0.25); }
+  .b-short { background: rgba(248, 113, 113, 0.14); color: var(--red); border: 1px solid rgba(248, 113, 113, 0.25); }
+  .b-purple { background: rgba(192, 132, 252, 0.16); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.28); }
+  .b-blue { background: rgba(77, 142, 255, 0.14); color: var(--primary-hi); border: 1px solid rgba(173, 198, 255, 0.25); }
+  .b-yellow { background: rgba(255, 185, 95, 0.14); color: var(--orange); border: 1px solid rgba(255, 185, 95, 0.28); }
+
+  .avatar { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; border: 1px solid rgba(148,163,184,0.28); flex-shrink: 0; background: #1e293b; }
+  .avatar-sm { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; border: 1px solid rgba(148,163,184,0.28); flex-shrink: 0; background: #1e293b; }
   .avatar-fb { display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; font-weight: 700; color: #fff; background: linear-gradient(135deg,#6366f1,#a855f7); flex-shrink: 0; }
   .row-flex { display: flex; align-items: center; gap: 8px; }
+
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.10); font-variant-numeric: tabular-nums; }
+  thead th { background: rgba(15, 19, 29, 0.50); color: var(--muted); font-weight: 500; font-size: 11.5px; letter-spacing: 0.01em; white-space: nowrap; }
+  tbody tr:hover { background: rgba(38, 42, 52, 0.50); }
   .up { color: var(--green); } .down { color: var(--red); } .warn { color: var(--orange); font-weight: 600; }
-  /* ---- K 线图（仿行情 App）---- */
+
   .mk-grid { display: grid; grid-template-columns: 260px 1fr; gap: 12px; }
   @media (max-width: 900px) { .mk-grid { grid-template-columns: 1fr; } }
   .mk-list { max-height: 520px; overflow-y: auto; }
-  .mk-item { display: flex; justify-content: space-between; align-items: center; padding: 9px 10px;
-             border-radius: 9px; cursor: pointer; font-size: 13px; border: 1px solid transparent; }
+  .mk-item { display: flex; justify-content: space-between; align-items: center; padding: 9px 10px; border-radius: 9px; cursor: pointer; font-size: 13px; border: 1px solid transparent; }
   .mk-item:hover { background: #1a2233; }
   .mk-item.active { background: #1a2233; border-color: var(--blue); }
   .mk-item .sym { font-weight: 700; }
@@ -133,26 +239,43 @@ HTML = r"""<!DOCTYPE html>
   .ohlc-line { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; margin-top: 6px; min-height: 15px; }
   .two-col { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; margin-top: 14px; }
   @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
-  .ev-item { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .ev-item { padding: 8px 0; border-bottom: 1px solid rgba(148,163,184,0.10); font-size: 13px; }
   .ev-item:last-child { border-bottom: none; }
   .ev-time { color: var(--muted); font-size: 11px; margin-right: 6px; }
-  .trader-box { padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .trader-box { padding: 10px 0; border-bottom: 1px solid rgba(148,163,184,0.10); font-size: 13px; }
   .trader-box:last-child { border-bottom: none; }
   .pill { display: inline-block; background: #1e2636; border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; margin: 4px 4px 0 0; font-size: 12px; }
-  .empty { color: var(--muted); font-size: 13px; padding: 10px 0; }
+  .empty { color: var(--muted); font-size: 13px; padding: 14px 0; text-align: center; }
 </style>
 </head>
 <body>
-<header>
-  <h1><span class="dot"></span>多交易所跟单模拟盘 &amp; MOM 绩效看板</h1>
-  <div class="meta">
-    <span id="userChip"></span>
-    <span id="updated">加载中...</span>
-    <button onclick="refreshAccount()">🔄 刷新我的账户</button>
-    <button onclick="loadAll()">⚡ 立即刷新</button>
+<header class="top-nav">
+  <div class="top-nav-inner">
+    <div class="brand-wrap">
+      <span class="brand-icon">📈</span>
+      <h1>多交易所跟单模拟盘 &amp; MOM 绩效看板</h1>
+      <span class="live-pill"><span class="dot"></span>实时运行中</span>
+    </div>
+    <nav class="main-tabs" id="mainTabs" role="tablist">
+      <button class="main-tab active" data-tab="overview" onclick="switchMainTab('overview')">📊 总览 &amp; 评比</button>
+      <button class="main-tab" data-tab="cex" onclick="switchMainTab('cex')">🏦 CEX (5所)</button>
+      <button class="main-tab" data-tab="dex" onclick="switchMainTab('dex')">⚡ DEX 单人</button>
+      <button class="main-tab" data-tab="vault" onclick="switchMainTab('vault')">🏛️ HL 金库</button>
+      <button class="main-tab" data-tab="us" onclick="switchMainTab('us')">🇺🇸 美股 IBKR</button>
+      <button class="main-tab" data-tab="radar" onclick="switchMainTab('radar')">🔭 招人雷达</button>
+      <button class="main-tab" data-tab="positions" onclick="switchMainTab('positions')">🧾 持仓 &amp; 流水</button>
+    </nav>
+    <div class="meta">
+      <span id="userChip"></span>
+      <span id="updated">加载中...</span>
+      <button onclick="refreshAccount()" title="刷新我的实盘账户">🔄 账户</button>
+      <button onclick="loadAll()" title="立即刷新全盘数据" style="border-color:rgba(173,198,255,0.30);color:var(--primary-hi);">⚡ 刷新</button>
+    </div>
   </div>
 </header>
 
+<main class="main-wrap">
+  <section class="tab-pane active" data-pane="overview">
 <div class="top-hero">
   <div class="grid-4" id="kpis"></div>
   <div class="card" id="posPieCard" style="display:flex;flex-direction:column;justify-content:space-between;">
@@ -169,11 +292,7 @@ HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 
-<div class="section-title">🤝 我的跟单（OKX Copy Trading）</div>
-<div class="res-grid" id="mycopy"></div>
 
-<div class="section-title">🧪 1,000 U 模拟盘跟单监控 <span id="paperBadge" class="badge b-blue">加载中</span></div>
-<div class="paper-cols-3" id="paperKpis"></div>
 <div class="section-title" style="margin-top:14px;" id="perf-board-sec">🏆 全员绩效评比榜（CEX + DEX + 共振 + 金库横向 PK · 含优胜涨薪） <span id="perfBoardBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-top:6px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -206,30 +325,19 @@ HTML = r"""<!DOCTYPE html>
     <tbody id="perfBoardRows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
   </table>
 </div>
+
+<div class="section-title">🧪 1,000 U 模拟盘跟单监控 <span id="paperBadge" class="badge b-blue">加载中</span></div>
+<div class="paper-cols-3" id="paperKpis"></div>
+
 <div class="card" id="paperNav" style="margin-top:10px"></div>
-<div class="section-title" style="margin-top:16px;" id="hl-rot-card">🔄 DEX 交易员轮换与退出监控（Hyperliquid / 链上） <span id="hlRotBadge" class="badge b-blue">加载中</span></div>
-<div class="card" style="overflow-x:auto;">
-  <div id="hlRotRules" style="font-size:12px;color:var(--muted);margin-bottom:8px;">
-    <b>v2.5-revB</b> · 自动熔断：净值&lt;92% 或 账户总额峰值回撤≥8% · 单仓硬止损 -20%（3x上限 · 单仓≤15% / 总仓≤30% / 计划止损风险≤6% · 建仓成本偏离 [-3%,+1.5%]）｜ 跨账户单币同向：全部活跃账户合权益 × 2.5% 风险 / 35% 名义（跨进程原子锁） ｜ 每日 08:15 串行链：扫描 → 体检 → 周日换池 (CST)
-  </div>
-  <div id="hlApproveBar" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:8px;background:#24191b;border:1px solid #f87171;font-size:13px;"></div>
-  <div id="hlPortExp" style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:6px;background:#161d2b;border:1px solid var(--border);color:var(--muted);">📊 HL 组合总敞口计算中…</div>
-  <table>
-    <thead><tr><th>席位</th><th>体检状态</th><th>实时净值 / ROI</th><th>当前回撤</th><th>持仓 / 平仓</th><th>带单员链上权益</th><th>有效杠杆</th><th>日均单量</th><th>预警 / 退出明细</th><th>人工审批</th></tr></thead>
-    <tbody id="hlRotRows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
-  </table>
-  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin:10px 0 6px;">
-    <div style="font-size:12px;font-weight:600;color:var(--muted);" id="hlBackupTitle">🎯 DEX 联合替补候选池（HL四层扫描 + Hyperdash中户聪明钱 · 统一100分制 S/A/B/C 分档）</div>
-    <div style="display:flex;align-items:center;gap:8px;">
-      <span id="hlRescanMsg" style="font-size:11px;color:var(--muted);"></span>
-      <button id="hlRescanBtn" class="btn" style="padding:4px 10px;font-size:11px;border-color:#60a5fa;color:#93c5fd;">🔄 手动扫描(100人)</button>
-    </div>
-  </div>
-  <table>
-    <thead><tr><th>候选交易员</th><th title="满分23 = Calmar(上限15) + Maker友好(2) + 低频(2) + 低杠杆(2) + 胜率(2)">综合评分</th><th>链上权益</th><th>30d ROI</th><th>真实回撤</th><th>Calmar</th><th>日均单量</th><th>有效杠杆</th><th>主做币种</th><th>人工审批</th></tr></thead>
-    <tbody id="hlBackupRows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
-  </table>
-</div>
+
+<div class="section-title">🤝 我的跟单（OKX Copy Trading）</div>
+<div class="res-grid" id="mycopy"></div>
+
+
+  </section>
+
+  <section class="tab-pane" data-pane="cex">
 <div class="section-title" style="margin-top:16px;" id="okx-rot-card">🏦 CEX 交易员轮换、替补与退役监控（OKX + Binance + Bybit + Bitget + Gate 五所联合池） <span id="okxRotBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -270,6 +378,37 @@ HTML = r"""<!DOCTYPE html>
     </table>
   </details>
 </div>
+
+  </section>
+
+  <section class="tab-pane" data-pane="dex">
+<div class="section-title" style="margin-top:16px;" id="hl-rot-card">🔄 DEX 交易员轮换与退出监控（Hyperliquid / 链上） <span id="hlRotBadge" class="badge b-blue">加载中</span></div>
+<div class="card" style="overflow-x:auto;">
+  <div id="hlRotRules" style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+    <b>v2.5-revB</b> · 自动熔断：净值&lt;92% 或 账户总额峰值回撤≥8% · 单仓硬止损 -20%（3x上限 · 单仓≤15% / 总仓≤30% / 计划止损风险≤6% · 建仓成本偏离 [-3%,+1.5%]）｜ 跨账户单币同向：全部活跃账户合权益 × 2.5% 风险 / 35% 名义（跨进程原子锁） ｜ 每日 08:15 串行链：扫描 → 体检 → 周日换池 (CST)
+  </div>
+  <div id="hlApproveBar" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:8px;background:#24191b;border:1px solid #f87171;font-size:13px;"></div>
+  <div id="hlPortExp" style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:6px;background:#161d2b;border:1px solid var(--border);color:var(--muted);">📊 HL 组合总敞口计算中…</div>
+  <table>
+    <thead><tr><th>席位</th><th>体检状态</th><th>实时净值 / ROI</th><th>当前回撤</th><th>持仓 / 平仓</th><th>带单员链上权益</th><th>有效杠杆</th><th>日均单量</th><th>预警 / 退出明细</th><th>人工审批</th></tr></thead>
+    <tbody id="hlRotRows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
+  </table>
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin:10px 0 6px;">
+    <div style="font-size:12px;font-weight:600;color:var(--muted);" id="hlBackupTitle">🎯 DEX 联合替补候选池（HL四层扫描 + Hyperdash中户聪明钱 · 统一100分制 S/A/B/C 分档）</div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span id="hlRescanMsg" style="font-size:11px;color:var(--muted);"></span>
+      <button id="hlRescanBtn" class="btn" style="padding:4px 10px;font-size:11px;border-color:#60a5fa;color:#93c5fd;">🔄 手动扫描(100人)</button>
+    </div>
+  </div>
+  <table>
+    <thead><tr><th>候选交易员</th><th title="满分23 = Calmar(上限15) + Maker友好(2) + 低频(2) + 低杠杆(2) + 胜率(2)">综合评分</th><th>链上权益</th><th>30d ROI</th><th>真实回撤</th><th>Calmar</th><th>日均单量</th><th>有效杠杆</th><th>主做币种</th><th>人工审批</th></tr></thead>
+    <tbody id="hlBackupRows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
+  </table>
+</div>
+
+  </section>
+
+  <section class="tab-pane" data-pane="vault">
 <div class="section-title" style="margin-top:16px;" id="hl-vaults-card">🏦 Hyperliquid 金库稳健排行筛选（长周期排雷） <span id="hlVaultBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -296,6 +435,10 @@ HTML = r"""<!DOCTYPE html>
     <tbody id="hlVaultRows"><tr><td colspan="14" class="empty">加载中…</td></tr></tbody>
   </table>
 </div>
+
+  </section>
+
+  <section class="tab-pane" data-pane="us">
 <div class="section-title" style="margin-top:16px;" id="us-stock-card">🇺🇸 美股 13F 大佬共振 &amp; IBKR 模拟盘（SEC 官方免费源） <span id="usStockBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -312,6 +455,10 @@ HTML = r"""<!DOCTYPE html>
     <tbody id="usStockBody"><tr><td class="empty">加载中…</td></tr></tbody>
   </table>
 </div>
+
+  </section>
+
+  <section class="tab-pane" data-pane="radar">
 <div class="section-title" style="margin-top:16px;" id="multi-scout-card">🔭 多渠道交易员招人雷达（Binance · Bitget · Hyperdash 聪明钱 · Bybit · Gate） <span id="scoutBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -333,6 +480,11 @@ HTML = r"""<!DOCTYPE html>
     <tbody id="scoutBody"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
   </table>
 </div>
+
+  </section>
+
+  <section class="tab-pane" data-pane="positions">
+    <div class="section-title">🧾 全盘模拟盘当前持仓 &amp; 开平仓流水</div>
 <div class="two-col" style="margin-top:0; margin-bottom:14px;">
   <div class="card" style="overflow-x:auto;">
     <div style="font-size:13px;font-weight:600;margin-bottom:8px;">📌 模拟盘当前持仓</div>
@@ -347,7 +499,44 @@ HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 
+  </section>
+</main>
 <script>
+
+// ================= Main Tab Switcher (URL Hash + LocalStorage) =================
+const _MAIN_TABS = ['overview', 'cex', 'dex', 'vault', 'us', 'radar', 'positions'];
+function switchMainTab(tabId, skipScroll) {
+  if (!_MAIN_TABS.includes(tabId)) tabId = 'overview';
+  document.querySelectorAll('#mainTabs .main-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tab === tabId);
+  });
+  document.querySelectorAll('.tab-pane').forEach(pane => {
+    pane.classList.toggle('active', pane.dataset.pane === tabId);
+  });
+  try { localStorage.setItem('mom_dash_tab', tabId); } catch (_) {}
+  try {
+    if (location.hash !== '#tab=' + tabId) history.replaceState(null, '', '#tab=' + tabId);
+  } catch (_) {}
+  if (!skipScroll) window.scrollTo({ top: 0, behavior: 'instant' });
+}
+(function initMainTab() {
+  const m = (location.hash || '').match(/tab=([a-z]+)/);
+  let saved = '';
+  try { saved = localStorage.getItem('mom_dash_tab') || ''; } catch (_) {}
+  switchMainTab((m && m[1]) || saved || 'overview', true);
+  window.addEventListener('hashchange', () => {
+    const hm = (location.hash || '').match(/tab=([a-z]+)/);
+    if (hm && hm[1]) switchMainTab(hm[1], false);
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    const idx = Number(e.key) - 1;
+    if (idx >= 0 && idx < _MAIN_TABS.length) switchMainTab(_MAIN_TABS[idx], false);
+  });
+})();
+
 const fmt = (n, d=2) => {
   if (n === null || n === undefined || n === '') return '-';
   const v = Number(n);
