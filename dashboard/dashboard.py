@@ -2322,6 +2322,13 @@ async function loadAll() {
           parts.push(`挂单 ${pendN}` + (cdCoins.length ? ` · 冷却 ${cdCoins.join(',')}` : ''));
         }
         extraLine = `<div class="kpi-sub">${parts.join(' · ')}</div>`;
+        if (!isRes && !String(ps.leader_code || '').startsWith('HL_VAULT_') && Number(ps.leader_own_capital || 0) > 0) {
+          const hOwn = Number(ps.leader_own_capital);
+          const hPct = Number(ps.leader_margin_ratio || 0) * 100;
+          const hLev = Number(ps.leader_eff_lever || 0);
+          const hCls = hPct >= 60 ? 'down' : (hPct >= 30 ? 'warn' : 'up');
+          extraLine += `<div class="kpi-sub">带单员仓位 <b class="${hCls}">${fmt(hPct,1)}%</b> 本金 · 链上自有 ${fmt(hOwn,0)} U · ${fmt(hLev,1)}x</div>`;
+        }
         const sh = Array.isArray(ps.slot_history) ? ps.slot_history : [];
         if (sh.length) {
           const histChips = sh.map(h => {
