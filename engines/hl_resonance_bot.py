@@ -120,17 +120,16 @@ _HL_DEX_CACHE = {"names": None, "ts": 0.0}
 
 
 def _hl_dex_names():
+    """Return active Hyperliquid dexes to query (default: main '' + 'xyz' HIP-3)."""
     now = time.time()
     if _HL_DEX_CACHE["names"] is not None and now - _HL_DEX_CACHE["ts"] < 3600:
         return _HL_DEX_CACHE["names"]
+    env_dexes = os.environ.get("HL_ACTIVE_DEXES", "xyz").strip()
     names = [""]
-    try:
-        raw = hl_post({"type": "perpDexs"}, timeout=8, retries=1)
-        for entry in raw or []:
-            if entry and entry.get("name"):
-                names.append(entry["name"])
-    except Exception:
-        pass
+    for d in env_dexes.split(","):
+        d = d.strip()
+        if d and d not in names:
+            names.append(d)
     _HL_DEX_CACHE["names"] = names
     _HL_DEX_CACHE["ts"] = now
     return names

@@ -2534,14 +2534,19 @@ class Handler(BaseHTTPRequestHandler):
                     return sc, tr
 
                 active_codes = {r.get("code") for r in (snap.get("active") or []) if r.get("code")}
+                active_addrs = {str(r.get("address") or "").strip().lower() for r in (snap.get("active") or []) if r.get("address")}
                 ret_s = _retired_codes()
                 merged_bks = []
                 seen_bk = set()
+                seen_addrs = set(active_addrs)
                 for b in (snap.get("backups") or []):
                     bc = b.get("code")
-                    if not bc or bc in active_codes or bc in ret_s or bc in seen_bk:
+                    ba = str(b.get("address") or "").strip().lower()
+                    if not bc or bc in active_codes or bc in ret_s or bc in seen_bk or (ba and ba in seen_addrs):
                         continue
                     seen_bk.add(bc)
+                    if ba:
+                        seen_addrs.add(ba)
                     b2 = dict(b)
                     b2["source"] = b2.get("source") or "HL扫描"
                     roi30 = float(b2.get("roi_30d") or 0.0) * 100.0
@@ -2565,9 +2570,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not addr.startswith("0x") or len(addr) < 12:
                         continue
                     hc = f"HL_{addr[2:10].lower()}"
-                    if hc in active_codes or hc in ret_s or hc in seen_bk:
+                    al = addr.lower()
+                    if hc in active_codes or hc in ret_s or hc in seen_bk or al in seen_addrs:
                         continue
                     seen_bk.add(hc)
+                    seen_addrs.add(al)
                     eq = float(it.get("equity") or 0.0)
                     r30 = float(it.get("roi_30d") or 0.0)
                     r7 = float(it.get("roi_7d") or 0.0)

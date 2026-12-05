@@ -113,31 +113,31 @@ _HL_DEX_CACHE = {"names": None, "ts": 0.0}
 
 
 def _hl_dex_names():
+    """Return active Hyperliquid dexes to query (default: main '' + 'xyz' HIP-3).
+    Avoids blind-polling 10+ idle builder dexes that trigger HTTP 429 rate limits.
+    """
     now = time.time()
     if _HL_DEX_CACHE["names"] is not None and now - _HL_DEX_CACHE["ts"] < 3600:
         return _HL_DEX_CACHE["names"]
+    env_dexes = os.environ.get("HL_ACTIVE_DEXES", "xyz").strip()
     names = [""]
-    try:
-        raw = hl_post({"type": "perpDexs"}, timeout=8, retries=1)
-        for entry in raw or []:
-            if entry and entry.get("name"):
-                names.append(entry["name"])
-    except Exception:
-        pass
+    for d in env_dexes.split(","):
+        d = d.strip()
+        if d and d not in names:
+            names.append(d)
     _HL_DEX_CACHE["names"] = names
     _HL_DEX_CACHE["ts"] = now
     return names
 
 
 def fetch_all_dex_state(addr, timeout=10):
-    """clearinghouseState merged across the main dex and all builder dexes.
+    """clearinghouseState merged across main dex and active builder dexes.
 
-    assetPositions are concatenated; marginSummary accountValue / totalNtlPos /
-    totalMarginUsed are summed across dexes. A failure on the main dex raises
-    (same semantics as the previous single-dex call); a failure on a builder
-    dex skips that dex.
+    Records `_failed_dexes` when any builder dex call fails so callers NEVER
+    misinterpret a transient 429/timeout as a leader close.
     """
     merged_positions = []
+    failed_dexes = set()
     sums = {"accountValue": 0.0, "totalNtlPos": 0.0, "totalMarginUsed": 0.0}
     for dex in _hl_dex_names():
         payload = {"type": "clearinghouseState", "user": addr}
@@ -148,6 +148,7 @@ def fetch_all_dex_state(addr, timeout=10):
         except Exception:
             if not dex:
                 raise
+            failed_dexes.add(dex)
             continue
         merged_positions.extend(st.get("assetPositions") or [])
         ms = st.get("marginSummary") or {}
@@ -159,6 +160,7 @@ def fetch_all_dex_state(addr, timeout=10):
     return {
         "assetPositions": merged_positions,
         "marginSummary": {k: str(v) for k, v in sums.items()},
+        "_failed_dexes": failed_dexes,
     }
 
 
@@ -908,9 +910,16 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
     else:
         state["baseline_initialized"] = True
 
+    failed_dexes = set(hl_state.get("_failed_dexes") or ())
+
+    def _coin_dex(c):
+        return c.split(":", 1)[0] if (isinstance(c, str) and ":" in c) else ""
+
     for lock_key in ("ignored_baseline", "stopped_coins", "cost_skipped_coins"):
         locked_map = state.get(lock_key) or {}
         for c in list(locked_map.keys()):
+            if _coin_dex(c) in failed_dexes:
+                continue
             if c not in l_positions or l_positions[c]["side"] != locked_map[c]:
                 locked_map.pop(c, None)
 
@@ -919,10 +928,12 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
         c = p.get("hl_coin") or p.get("inst_id", "").replace("-USDT-SWAP", "")
         coin_to_sid[c] = sid
 
-    # 1) Leader close / flip exits
+    # 1) Leader close / flip exits (never false-close if that coin's builder dex failed this poll)
     for coin, sid in list(coin_to_sid.items()):
         p = state["open_positions"].get(sid)
         if not p:
+            continue
+        if _coin_dex(coin) in failed_dexes:
             continue
         exec_px = float(mid_prices.get(coin) or mark_prices.get(coin) or p.get("last_px") or 0.0)
         if coin not in l_positions:

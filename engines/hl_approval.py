@@ -229,6 +229,10 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
 
     if not cand or not cand.get("address"):
         return 404, {"ok": False, "error": f"{code} 不在最新扫描或 Hyperdash 聪明钱替补名单中"}
+    cand_addr_l = str(cand.get("address") or "").strip().lower()
+    dup_active = next((x for x in existing_active if str(x.get("address") or "").strip().lower() == cand_addr_l), None)
+    if dup_active:
+        return 400, {"ok": False, "error": f"地址 {cand['address'][:10]}.. 已在活跃席位 {dup_active.get('code')} 中，禁止重复上岗"}
 
     INHERIT_CAPITAL = False  # 2026-12-03 user decision: per-trader 1000 accounting, no capital inheritance
     # Inherit remaining capital + cumulative loss history from oldest unclaimed retired slot
