@@ -202,7 +202,7 @@ def step(state):
             hl_notify.send_trade_alert(
                 "BN模拟", LEADER_NAME, "CLOSE", pos["inst_id"], pos["side"],
                 [
-                    f"**开仓价 → 平仓价**：`{float(pos.get('entry_px') or 0):.4f}` → `{float(exec_px):.4f}`",
+                    f"**开仓价 → 平仓价**：`{float(pos.get('entry_px') or 0):.4f}` → `{float(close_px):.4f}`",
                     f"**净盈亏**：`{net:+.2f} U`（原因：`{close_reason}`）",
                     f"**最新现金**：`{float(state.get('cash_balance') or 0):.2f} U`",
                 ],
