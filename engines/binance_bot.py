@@ -97,11 +97,15 @@ def fetch_leader():
     pos_url = f"https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/lead-data/positions?portfolioId={PORTFOLIO_ID}"
     det_url = f"https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/lead-portfolio/detail?portfolioId={PORTFOLIO_ID}"
     pj = _http_json(pos_url)
+    if not isinstance(pj, dict) or pj.get("code") != "000000" or pj.get("success") is False or not isinstance(pj.get("data"), list):
+        raise RuntimeError(f"binance positions api error: code={pj.get('code') if isinstance(pj, dict) else None} msg={pj.get('message') if isinstance(pj, dict) else pj}")
     dj = _http_json(det_url)
+    if not isinstance(dj, dict) or dj.get("code") != "000000" or dj.get("success") is False or not isinstance(dj.get("data"), dict):
+        raise RuntimeError(f"binance detail api error: code={dj.get('code') if isinstance(dj, dict) else None}")
     dd = dj.get("data") or {}
     margin_bal = float(dd.get("marginBalance") or dd.get("aumAmount") or 0.0)
     raw_pos = []
-    for p in pj.get("data") or []:
+    for p in pj["data"]:
         amt = float(p.get("positionAmount") or 0.0)
         if abs(amt) <= 0:
             continue
@@ -287,6 +291,12 @@ def step(state):
     state["max_drawdown_pct"] = round(max(float(state.get("max_drawdown_pct") or 0.0), dd), 2)
     state["last_poll_at"] = now_iso()
     state["last_error"] = None
+    if not open_map:
+        try:
+            import okx_pool_engine as _ope
+            _ope.apply_pending_skim(LEADER_CODE, state)
+        except Exception:
+            pass
     save_state(state)
 
 

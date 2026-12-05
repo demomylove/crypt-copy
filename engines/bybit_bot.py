@@ -291,18 +291,25 @@ def calc_upl(side, entry, cur_px, notional):
 
 def step(state, mark):
     prices = fetch_market_prices()
-    raw_pos = fetch_bybit_positions(mark)
-    leader_map = parse_leader_map(raw_pos, prices)
     open_map = state["open_positions"]
+    leader_ok = True
+    leader_err = None
+    leader_map = {}
+    try:
+        raw_pos = fetch_bybit_positions(mark)
+        leader_map = parse_leader_map(raw_pos, prices)
+    except Exception as e:
+        leader_ok = False
+        leader_err = str(e)[:180]
+
     ignored = set(state.get("ignored_baseline") or [])
-
-    if not state.get("baseline_initialized"):
-        for k in leader_map.keys():
-            ignored.add(k)
-        state["baseline_initialized"] = True
-
-    ignored = {k for k in ignored if k in leader_map}
-    state["ignored_baseline"] = sorted(ignored)
+    if leader_ok:
+        if not state.get("baseline_initialized"):
+            for k in leader_map.keys():
+                ignored.add(k)
+            state["baseline_initialized"] = True
+        ignored = {k for k in ignored if k in leader_map}
+        state["ignored_baseline"] = sorted(ignored)
 
     # 1. Update open positions, stop-loss, liq, and leader close
     for k in list(open_map.keys()):
@@ -320,18 +327,17 @@ def step(state, mark):
             close_reason = "liq_stop"
         elif -upl >= margin * STOP_LOSS_RATIO:
             close_reason = "stop_loss_20pct"
-        elif lp is None:
+        elif leader_ok and lp is None:
             close_reason = "leader_close"
 
         if close_reason:
             exit_px = cur_px * (1 - SLIPPAGE_RATE) if pos["side"] == "long" else cur_px * (1 + SLIPPAGE_RATE)
             gross = calc_upl(pos["side"], float(pos["entry_px"]), exit_px, float(pos["notional"]))
             close_fee = float(pos["notional"]) * TAKER_FEE_RATE
-            if close_reason == "liq_stop":
-                net = -margin * LIQ_LOSS_RATIO - close_fee
-            else:
-                net = gross - close_fee - float(pos.get("open_fee") or 0.0)
+            open_fee = float(pos.get("open_fee") or 0.0)
             returned = max(0.0, margin + gross - close_fee)
+            # Accounting identity: delta_cash == returned - margin - open_fee == net_pnl (even on gap liquidation)
+            net = returned - margin - open_fee
             state["cash_balance"] = round(float(state["cash_balance"]) + returned, 4)
             state["total_fees"] = round(float(state["total_fees"]) + close_fee, 6)
             state["total_realized_pnl"] = round(float(state["total_realized_pnl"]) + net, 4)
@@ -370,6 +376,20 @@ def step(state, mark):
                 color=("green" if net >= 0 else "red"),
                 base_dir=BASE_DIR,
             )
+
+    if not leader_ok:
+        eq = float(state["cash_balance"]) + sum(
+            max(0.0, float(p["margin"]) + float(p.get("last_upl") or 0.0)) for p in open_map.values()
+        )
+        state["last_equity"] = round(eq, 4)
+        state["peak_equity"] = round(max(float(state.get("peak_equity") or eq), eq), 4)
+        dd = ((state["peak_equity"] - eq) / state["peak_equity"] * 100.0) if state["peak_equity"] > 0 else 0.0
+        state["max_drawdown_pct"] = round(max(float(state.get("max_drawdown_pct") or 0.0), dd), 2)
+        state["last_poll_at"] = now_iso()
+        state["last_error"] = leader_err
+        save_state(state)
+        print(f"[{now_iso()}] leader fetch err (own risk still ran): {leader_err}", flush=True)
+        return
 
     # 2. Open new positions (normalized weight * _mom_size_mult, strictly capped)
     total_leader_m = sum(lp["pos_margin"] for lp in leader_map.values() if lp["pos_margin"] > 0)
@@ -455,6 +475,12 @@ def step(state, mark):
     state["max_drawdown_pct"] = round(max(float(state.get("max_drawdown_pct") or 0.0), dd), 2)
     state["last_poll_at"] = now_iso()
     state["last_error"] = None
+    if not open_map:
+        try:
+            import okx_pool_engine as _ope
+            _ope.apply_pending_skim(LEADER_CODE, state)
+        except Exception:
+            pass
     save_state(state)
 
 

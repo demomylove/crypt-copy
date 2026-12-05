@@ -244,6 +244,23 @@ def step(state):
         except Exception:
             pass
 
+    # -1. 先用本轮最新行情刷新所有在途持仓的 last_upl，确保强平与硬止损不滞后一轮
+    for _sid, _p in open_map.items():
+        if _p.get("hidden"):
+            _lp = leader_map.get(_sid)
+            if _lp and _lp.get("uplRatio") not in (None, ""):
+                _lr = float(_lp["uplRatio"])
+                _base = float(_p.get("upl_baseline") or 0.0)
+                _p["upl_ratio"] = _lr
+                _p["last_upl"] = round(_p["margin"] * (_lr - _base), 4)
+        elif _p.get("inst_id"):
+            try:
+                _cpx = get_mark_price(_p["inst_id"])
+                _p["last_px"] = _cpx
+                _p["last_upl"] = round(compute_upl(_p, _cpx), 4)
+            except Exception:
+                pass
+
     # 0. 模拟强平（真实交易所行为：浮亏吃掉保证金 90% 即被砍，不会让你扛到负净值）
     for sub_id in list(open_map.keys()):
         _pos = open_map.get(sub_id)
@@ -367,21 +384,24 @@ def step(state):
             "⏱ %s" % now_cst_str(),
         ])
 
-    # 1. Close disappeared positions
+    # 1. Close disappeared positions (fetch price FIRST, pop ONLY when settling so timeout never loses margin)
     for sub_id in list(open_map.keys()):
         if sub_id not in leader_map:
-            pos = open_map.pop(sub_id)
+            pos = open_map.get(sub_id)
+            if not pos:
+                continue
             inst_id = pos.get("inst_id") or ""
             close_px = 0.0
             if pos.get("hidden"):
-                # Look up exact realized pnlRatio & instId from history
+                # Look up exact realized pnlRatio & instId from history; subtract upl_baseline to avoid counting pre-copy PnL
                 gross_pnl = pos.get("last_upl", 0.0)
+                _base_r = float(pos.get("upl_baseline") or 0.0)
                 try:
                     for h in get_leader_history(20):
                         if h.get("subPosId") == sub_id:
                             inst_id = h.get("instId") or inst_id
                             pr = float(h.get("pnlRatio") or 0.0)
-                            gross_pnl = pos["margin"] * pr
+                            gross_pnl = pos["margin"] * (pr - _base_r)
                             close_px = float(h.get("closeAvgPx") or 0.0)
                             break
                 except Exception:
@@ -396,8 +416,10 @@ def step(state):
             # === 幂等闸门：同一个 subPosId 只允许结算一次 ===
             _done = {c.get("subPosId") or c.get("sub_id") for c in (state.get("closed") or [])}
             if sub_id in _done:
+                open_map.pop(sub_id, None)
                 print("[%s] SKIP 重复结算 %s（已在 closed 中）" % (now_iso(), sub_id), flush=True)
                 continue
+            open_map.pop(sub_id, None)
             close_fee = pos["notional"] * TAKER_FEE_RATE
             net_pnl = gross_pnl - close_fee - pos["open_fee"]
             state["cash_balance"] += pos["margin"] + gross_pnl - close_fee
@@ -650,6 +672,13 @@ def step(state):
         if state.get("last_report_slot") != slot:
             if send_progress_card(state):
                 state["last_report_slot"] = slot
+
+    if not open_map:
+        try:
+            import okx_pool_engine as _ope
+            _ope.apply_pending_skim(LEADER_CODE, state)
+        except Exception:
+            pass
 
     save_state(state)
 

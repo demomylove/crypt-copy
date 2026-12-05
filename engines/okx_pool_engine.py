@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """okx_pool_engine.py — OKX 固定总本金池 + 5 席位资金继承 + 自动轮换闭环引擎"""
+import fcntl
 import json
 import os
 import sys
@@ -309,23 +310,24 @@ def sync_pool():
 
     total_eq = round(total_eq + pool_cash, 2)
 
-    # Flat-position profit skim: if a single active slot exceeds 25% of pool NAV while flat, harvest excess into pool_cash
+    # Flat-position profit skim (single-writer safe): only enqueue pending_skims; owning bot deducts its own RAM state & credits pool_cash under flock
     cap_limit = round(total_eq * SINGLE_SLOT_CAP_RATIO, 2)
+    pending_skims = dict(pool.get("pending_skims") or {})
     for sl in active_slots_ref:
+        code_k = sl.get("leader_code")
         cur_eq = float(sl.get("capital") or 0.0)
-        if cur_eq > cap_limit * 1.02 and sl.get("leader_code"):
-            sf = _state_file(sl["leader_code"])
+        if not code_k:
+            continue
+        if cur_eq > cap_limit * 1.02:
+            sf = _state_file(code_k)
             st = read_json(sf, {})
             if st and not (st.get("open_positions") or {}):
                 skim = round(cur_eq - cap_limit, 2)
                 if skim >= 10.0 and float(st.get("cash_balance") or 0.0) >= skim:
-                    st["cash_balance"] = round(float(st["cash_balance"]) - skim, 4)
-                    st["last_equity"] = round(cur_eq - skim, 4)
-                    st["peak_equity"] = round(min(float(st.get("peak_equity") or st["last_equity"]), st["last_equity"]), 4)
-                    st["skimmed_to_pool"] = round(float(st.get("skimmed_to_pool") or 0.0) + skim, 2)
-                    atomic_write_json(sf, st)
-                    sl["capital"] = round(cur_eq - skim, 2)
-                    pool_cash = round(pool_cash + skim, 2)
+                    pending_skims[code_k] = {"amount": skim, "cap_limit": cap_limit, "requested_at": utc_now()}
+        else:
+            pending_skims.pop(code_k, None)
+    pool["pending_skims"] = pending_skims
 
     pool["pool_cash"] = round(pool_cash, 2)
     pool["capital_model"] = "mom_central_pool_v2"
@@ -349,6 +351,48 @@ def sync_pool():
         "active_slots": active_count,
         "idle_slots": SLOT_COUNT - active_count,
     }
+
+
+def apply_pending_skim(code, state):
+    """Called ONLY by the owning bot process while flat, so state_*.json has a single writer and pool_cash is strictly conserved."""
+    if not code or not isinstance(state, dict) or (state.get("open_positions") or {}):
+        return 0.0
+    lock_path = os.path.join(BASE_DIR, ".okx_pool.lock")
+    with open(lock_path, "a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            pool = read_json(POOL_FILE, None)
+            if not isinstance(pool, dict):
+                return 0.0
+            ps = dict(pool.get("pending_skims") or {})
+            req = ps.get(code)
+            if not isinstance(req, dict):
+                return 0.0
+            cash = float(state.get("cash_balance") or 0.0)
+            cap_limit = float(req.get("cap_limit") or 0.0)
+            skim = round(min(float(req.get("amount") or 0.0), max(0.0, cash - cap_limit)), 2) if cap_limit > 0 else round(float(req.get("amount") or 0.0), 2)
+            if skim < 10.0 or cash < skim:
+                ps.pop(code, None)
+                pool["pending_skims"] = ps
+                atomic_write_json(POOL_FILE, pool)
+                return 0.0
+            new_cash = round(cash - skim, 4)
+            state["cash_balance"] = new_cash
+            state["last_equity"] = new_cash
+            state["peak_equity"] = round(min(float(state.get("peak_equity") or new_cash), new_cash), 4)
+            state["skimmed_to_pool"] = round(float(state.get("skimmed_to_pool") or 0.0) + skim, 2)
+            pool["pool_cash"] = round(float(pool.get("pool_cash") or 0.0) + skim, 2)
+            for sl in pool.get("slots") or []:
+                if sl.get("leader_code") == code and sl.get("status") == "ACTIVE":
+                    sl["capital"] = round(new_cash, 2)
+                    break
+            ps.pop(code, None)
+            pool["pending_skims"] = ps
+            pool["updated_at"] = utc_now()
+            atomic_write_json(POOL_FILE, pool)
+            return skim
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
 def set_auto_rotate(enabled: bool):

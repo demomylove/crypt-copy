@@ -924,12 +924,13 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
         log(f"[{code}] leader poll error (own risk still ran): {e}")
         return
 
+    failed_dexes = set(hl_state.get("_failed_dexes") or ())
     leader_eq, leader_margin_tot, leader_ntl_tot, l_positions = parse_leader_positions(hl_state, mark_prices, mid_prices)
-    if leader_eq > 0:
+    if leader_eq > 0 and not failed_dexes:
         state["leader_own_capital"] = round(leader_eq, 2)
         state["leader_margin_ratio"] = round(leader_margin_tot / leader_eq, 4)
         state["leader_eff_lever"] = round(leader_ntl_tot / leader_eq, 2)
-    run_own_risk_checks(state, state_path, trades_path, mark_prices, mid_prices, cfg, leader_eq=leader_eq)
+    run_own_risk_checks(state, state_path, trades_path, mark_prices, mid_prices, cfg, leader_eq=(None if failed_dexes else leader_eq))
 
     if (is_brand_new or not state.get("baseline_initialized")) and cfg.get("ignore_initial_positions", True):
         state["ignored_baseline"] = {c: lp["side"] for c, lp in l_positions.items()}
