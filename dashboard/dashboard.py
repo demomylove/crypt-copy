@@ -1090,7 +1090,7 @@ async function loadAll() {
 
   // OKX 交易员轮换、替补与退役监控
   window.okxApproveAction = function(action, code, nick) {
-    const label = action === 'retire' ? ('淘汰并市价结算 ' + (nick || code)) : ('上岗补位 ' + (nick || code) + ' (继承空闲席位资金)');
+    const label = action === 'retire' ? ('淘汰并市价结算 ' + (nick || code)) : (action === 'recall' ? ('回收 ' + (nick || code) + ' 进候选池（参与统一评分择优）') : ('上岗补位 ' + (nick || code) + ' (继承空闲席位资金)'));
     if (!confirm('确认执行 OKX 人工审批：' + label + '？')) return;
     const msg = document.getElementById('okxRescanMsg');
     if (msg) msg.textContent = '正在执行：' + label + '…';
@@ -1191,7 +1191,7 @@ async function loadAll() {
         const cpCls = (b.copy_pnl || 0) >= 0 ? 'up' : 'down';
         const escN = String(b.nick || b.code).replace(/'/g, '');
         return `<tr>
-          <td><span class="badge ${b.exchange==='Binance'?'b-yellow':(b.exchange==='Bybit'?'b-short':((b.exchange==='Bitget'||b.exchange==='Gate')?'b-long':'b-blue'))}">${b.exchange||'OKX'}</span> <b>${b.nick}</b>${b.viable ? ' <span class="badge b-long">推荐</span>' : ''}<div style="font-size:11px;color:var(--muted)">${b.code}</div></td>
+          <td><span class="badge ${b.exchange==='Binance'?'b-yellow':(b.exchange==='Bybit'?'b-short':((b.exchange==='Bitget'||b.exchange==='Gate')?'b-long':'b-blue'))}">${b.exchange||'OKX'}</span> <b>${b.nick}</b>${b.recalled ? ' <span class="badge b-blue">♻️ 回收</span>' : ''}${b.viable ? ' <span class="badge b-long">推荐</span>' : ''}<div style="font-size:11px;color:var(--muted)">${b.code}</div></td>
           <td><span class="badge ${tCls}">${b.tier}档</span> ${Number(b.score||0).toFixed(1)}</td>
           <td><b>${Number(b.calmar||0).toFixed(2)}</b></td>
           <td>${Number(b.dd_pct||0).toFixed(1)}%</td>
@@ -1207,7 +1207,7 @@ async function loadAll() {
           ? `${Number(r.eq).toFixed(2)} U (<span class="${r.pnl>=0?'up':'down'}">${r.pnl>=0?'+':''}${Number(r.pnl).toFixed(2)} U</span>)` : '无本地账本';
         const cpStr = r.copy_pnl !== null && r.copy_pnl !== undefined
           ? `${r.tier}档 / ${(r.copy_pnl>=0?'+':'')}${Number(r.copy_pnl).toFixed(0)} U` : (r.tier || '-');
-        const resBadge = r.resurrect ? '<span class="badge b-long">♻️ 可回收</span>' : '<span class="badge">已归档</span>';
+        const resBadge = r.recalled ? '<span class="badge b-blue">✅ 已在候选池</span>' : (r.resurrect ? '<span class="badge b-long">♻️ 可回收</span>' : '<span class="badge">已归档</span>');
         const escN = String(r.name || r.code).replace(/'/g, '');
         return `<tr>
           <td><b>${r.name}</b><div style="font-size:11px;color:var(--muted)">${r.code}</div></td>
@@ -1216,7 +1216,7 @@ async function loadAll() {
           <td>${r.wins}W / ${r.losses}L</td>
           <td>${cpStr}</td>
           <td>${resBadge}</td>
-          <td><button class="btn" style="padding:3px 8px;font-size:11px;border-color:#60a5fa;color:#93c5fd;" onclick="okxApproveAction('promote','${r.code}','${escN}')">复聘上岗</button></td>
+          <td>${r.recalled ? '<span class="badge b-blue">已在候选池</span>' : `<button class="btn" style="padding:3px 8px;font-size:11px;border-color:#60a5fa;color:#93c5fd;" onclick="okxApproveAction('recall','${r.code}','${escN}')">回收进候选池</button>`}</td>
         </tr>`;
       }).join('') : '<tr><td colspan="7" class="empty">暂无 OKX 退役记录</td></tr>';
     }).catch(() => {});

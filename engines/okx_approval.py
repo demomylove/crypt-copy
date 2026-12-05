@@ -239,9 +239,11 @@ def build_rotation_snapshot():
     pool = okx_pool_engine.read_json(okx_pool_engine.POOL_FILE, None)
     slot_by_code = {}
     cooldown_codes = set()
+    recalled_set = set()
     if isinstance(pool, dict):
         now_ts_chk = int(datetime.now(timezone.utc).timestamp())
         cooldown_codes = {k for k, v in (pool.get("cooldowns") or {}).items() if int(v) > now_ts_chk}
+        recalled_set = {str(x) for x in (pool.get("recalled_candidates") or [])}
         for sl in pool.get("slots") or []:
             if sl.get("leader_code"):
                 slot_by_code[sl["leader_code"]] = sl
@@ -285,6 +287,8 @@ def build_rotation_snapshot():
                 "wins": wins,
                 "losses": losses,
                 "resurrect": code in resurrect_set,
+                "recalled": code in recalled_set,
+                "in_cooldown": code in cooldown_codes,
                 "tier": top_info.get("tier") or "-",
                 "copy_pnl": round(float(copy_pnl), 1) if copy_pnl is not None else None,
             })
@@ -347,6 +351,8 @@ def build_rotation_snapshot():
             "wins": 0,
             "losses": 0,
             "resurrect": code in resurrect_set,
+            "recalled": code in recalled_set,
+            "in_cooldown": code in cooldown_codes,
             "tier": top_info.get("tier") or "-",
             "copy_pnl": round(float(top_info["copyPnl"]), 1) if top_info.get("copyPnl") is not None else None,
         })
@@ -355,7 +361,7 @@ def build_rotation_snapshot():
     seen_bk = set()
     for item in (rot.get("viable_list") or []) + (rot.get("top") or []):
         c = str(item.get("code") or "")
-        if not c or c in running_codes or c in seen_bk or (c in retired_set and (c not in resurrect_set or c in cooldown_codes)):
+        if not c or c in running_codes or c in seen_bk or (c in retired_set and c not in recalled_set and (c not in resurrect_set or c in cooldown_codes)):
             continue
         seen_bk.add(c)
         backups.append({
@@ -383,7 +389,7 @@ def build_rotation_snapshot():
     for it in ((ms.get("binance") or {}).get("items") or []):
         pid = str(it.get("id") or "")
         c = f"BN_{pid}" if pid else ""
-        if not c or c in running_codes or c in seen_bk or (c in retired_set and (c not in resurrect_set or c in cooldown_codes)):
+        if not c or c in running_codes or c in seen_bk or (c in retired_set and c not in recalled_set and (c not in resurrect_set or c in cooldown_codes)):
             continue
         seen_bk.add(c)
         calmar = float(it.get("calmar") or 0.0)
@@ -417,7 +423,7 @@ def build_rotation_snapshot():
         if not uid or not mk or not it.get("position_show"):
             continue
         c = f"BY_{uid}"
-        if c in running_codes or c in seen_bk or (c in retired_set and (c not in resurrect_set or c in cooldown_codes)):
+        if c in running_codes or c in seen_bk or (c in retired_set and c not in recalled_set and (c not in resurrect_set or c in cooldown_codes)):
             continue
         seen_bk.add(c)
         calmar = float(it.get("calmar") or 0.0)
@@ -451,7 +457,7 @@ def build_rotation_snapshot():
         if not uid or not it.get("position_show") or float(it.get("aum") or 0.0) < 5000.0 or float(it.get("copier_pnl") or 0.0) < 200.0:
             continue
         c = f"BG_{uid}"
-        if c in running_codes or c in seen_bk or (c in retired_set and (c not in resurrect_set or c in cooldown_codes)):
+        if c in running_codes or c in seen_bk or (c in retired_set and c not in recalled_set and (c not in resurrect_set or c in cooldown_codes)):
             continue
         seen_bk.add(c)
         calmar = float(it.get("calmar") or 0.0)
@@ -484,7 +490,7 @@ def build_rotation_snapshot():
         if not uid or not it.get("position_show"):
             continue
         c = f"GT_{uid}"
-        if c in running_codes or c in seen_bk or (c in retired_set and (c not in resurrect_set or c in cooldown_codes)):
+        if c in running_codes or c in seen_bk or (c in retired_set and c not in recalled_set and (c not in resurrect_set or c in cooldown_codes)):
             continue
         seen_bk.add(c)
         calmar = float(it.get("calmar") or 0.0)
@@ -511,7 +517,35 @@ def build_rotation_snapshot():
         if len(backups) >= 40:
             break
 
+    for rc_code in sorted(recalled_set):
+        if not rc_code or rc_code in running_codes or rc_code in seen_bk:
+            continue
+        seen_bk.add(rc_code)
+        ti = top_map.get(rc_code) or {}
+        ex = "Binance" if rc_code.startswith("BN_") else ("Bybit" if rc_code.startswith("BY_") else ("Bitget" if rc_code.startswith("BG_") else ("Gate" if rc_code.startswith("GT_") else "OKX")))
+        backups.append({
+            "exchange": ex,
+            "code": rc_code,
+            "nick": ti.get("nick") or rc_code,
+            "tier": ti.get("tier") or "B",
+            "score": round(float(ti.get("score") or 0.0), 1),
+            "calmar": round(float(ti.get("calmar") or 0.0), 2),
+            "dd_pct": round(float(ti.get("dd") or 0.0) * 100.0, 1) if float(ti.get("dd") or 0.0) <= 1.0 else round(float(ti.get("dd") or 0.0), 1),
+            "copy_pnl": round(float(ti.get("copyPnl") or 0.0), 1),
+            "pub_pct": round(float(ti.get("pub_rate") or 1.0) * 100.0, 0),
+            "cur": int(ti.get("cur") or 0),
+            "aum": None,
+            "copiers": None,
+            "days": 90,
+            "win_rate": None,
+            "window_days": 90,
+            "viable": False,
+            "recalled": True,
+        })
+
     for b in backups:
+        if b.get("code") in recalled_set:
+            b["recalled"] = True
         sc, tr = _mom_score_100(
             b.get("calmar"), b.get("dd_pct"), b.get("copy_pnl"), b.get("pub_pct"),
             aum=b.get("aum"), copiers=b.get("copiers"), days=b.get("days"),
@@ -561,6 +595,19 @@ def execute_action(action, code, nick="", remote_addr="unknown"):
     if not re.fullmatch(r"[A-Za-z0-9_-]{6,40}", code) or code.startswith("HL_"):
         return 400, {"ok": False, "error": f"invalid okx leader code: {code}"}
 
+    if action == "recall":
+        pool = okx_pool_engine.init_or_load_pool()
+        cd = dict(pool.get("cooldowns") or {})
+        cd.pop(code, None)
+        pool["cooldowns"] = cd
+        rc = [str(x) for x in (pool.get("recalled_candidates") or []) if str(x) != code]
+        rc.append(code)
+        pool["recalled_candidates"] = rc
+        okx_pool_engine.atomic_write_json(okx_pool_engine.POOL_FILE, pool)
+        res = {"ok": True, "action": "recall", "code": code, "nick": nick or code, "message": f"已将 {nick or code} 回收进候选池（已解除冷却，参与统一评分择优）"}
+        _audit({**res, "remote": remote_addr})
+        return 200, res
+
     if action == "retire":
         stopped = []
         for svc in _find_services_for_code(code):
@@ -589,6 +636,10 @@ def execute_action(action, code, nick="", remote_addr="unknown"):
             atomic_write_json(RETIRED_FILE, ret_list)
 
         okx_pool_engine.record_retire_in_pool(code, settled_eq, leader_name=leader_nm)
+        _pl = okx_pool_engine.read_json(okx_pool_engine.POOL_FILE, None)
+        if isinstance(_pl, dict) and code in (_pl.get("recalled_candidates") or []):
+            _pl["recalled_candidates"] = [x for x in _pl["recalled_candidates"] if x != code]
+            okx_pool_engine.atomic_write_json(okx_pool_engine.POOL_FILE, _pl)
 
         res = {"ok": True, "action": "retire", "code": code, "settled_eq": settled_eq, "stopped": stopped, "settle": settle_out}
         _audit({**res, "remote": remote_addr})
@@ -614,6 +665,10 @@ def execute_action(action, code, nick="", remote_addr="unknown"):
         if code in ret_list:
             ret_list = [x for x in ret_list if x != code]
             atomic_write_json(RETIRED_FILE, ret_list)
+        _pl = okx_pool_engine.read_json(okx_pool_engine.POOL_FILE, None)
+        if isinstance(_pl, dict) and code in (_pl.get("recalled_candidates") or []):
+            _pl["recalled_candidates"] = [x for x in _pl["recalled_candidates"] if x != code]
+            okx_pool_engine.atomic_write_json(okx_pool_engine.POOL_FILE, _pl)
 
         # Pre-seed fresh state file with inherited capital + slot_history so bot.py and dashboard stay 100% consistent
         sf = _state_file_for_code(code)
