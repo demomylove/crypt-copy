@@ -23,7 +23,7 @@ SINGLE_SLOT_CAP_RATIO = 0.25     # 单席空仓净值超母池 25% 自动收割�
 COOLDOWN_DAYS = 30
 VOLUNTARY_COOLDOWN_DAYS = 3
 CHALLENGER_MIN_AGE_DAYS = 14.0     # 在岗满14天才参与末位挑战者考核
-CHALLENGER_SILENT_DAYS = 10.0      # 或连续10天0持仓0平仓视为沉默躺平
+CHALLENGER_SILENT_DAYS = 7.0       # 或连续7天0持仓0平仓视为沉默躺平
 CHALLENGER_MAX_TERM_ROI = 2.0      # 末位本任收益 < +2.0% 视为平庸
 CHALLENGER_MIN_SCORE = 65.0        # 挑战者必须 S/A 档且综合分 >= 65
 CHALLENGER_WEEKLY_DAYS = 7         # 每周最多提醒 1 席
