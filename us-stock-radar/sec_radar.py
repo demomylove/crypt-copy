@@ -236,16 +236,151 @@ def scan_form4_insiders(max_entries=60, min_usd=50000.0):
     return buys[:20]
 
 
+
+def scan_13d_activists(days=14, max_pages=3):
+    """SEC Schedule 13D (>5% activist stake, must be filed within 5-10 business days)."""
+    from datetime import timedelta
+    end = datetime.now(timezone.utc).date()
+    start = end - timedelta(days=days)
+    rows, seen = [], set()
+    for page in range(max_pages):
+        url = ("https://efts.sec.gov/LATEST/search-index?forms=SCHEDULE%2013D,SCHEDULE%2013D/A"
+               f"&dateRange=custom&startdt={start}&enddt={end}&from={page * 100}")
+        try:
+            d = json.loads(http_get(url, timeout=12))
+        except Exception:
+            break
+        hits = (d.get("hits") or {}).get("hits") or []
+        if not hits:
+            break
+        for h in hits:
+            src = h.get("_source") or {}
+            adsh = src.get("adsh") or ""
+            if not adsh or adsh in seen:
+                continue
+            seen.add(adsh)
+            names = src.get("display_names") or []
+            if not names:
+                continue
+            subj = names[0]
+            filer = names[1] if len(names) > 1 else ""
+            m_t = re.search(r"\(([A-Z][A-Z0-9.\-]{0,9})(?:,[^)]*)?\)\s*\(CIK", subj)
+            m_c = re.search(r"CIK (\d+)", subj)
+            ticker = m_t.group(1) if m_t else ""
+            subj_cik = str(int(m_c.group(1))) if m_c else ""
+            fname = (h.get("_id") or "").split(":", 1)[-1]
+            sec_url = (f"https://www.sec.gov/Archives/edgar/data/{subj_cik}/{adsh.replace('-', '')}/{fname}"
+                       if subj_cik and fname else "")
+            rows.append({
+                "file_date": src.get("file_date") or "",
+                "form": src.get("form") or "",
+                "is_initial": (src.get("form") or "").strip().upper() == "SCHEDULE 13D",
+                "ticker": ticker,
+                "company": re.sub(r"\s*\(.*$", "", subj).strip(),
+                "filer": re.sub(r"\s*\(CIK.*$", "", filer).strip(),
+                "sec_url": sec_url,
+            })
+        if len(hits) < 100:
+            break
+    rows = [r for r in rows if r["ticker"]]
+    rows.sort(key=lambda r: (not r["is_initial"], r["file_date"]), reverse=False)
+    rows.sort(key=lambda r: r["file_date"], reverse=True)
+    rows.sort(key=lambda r: not r["is_initial"])
+    return rows[:40]
+
+
+COT_CONTRACTS = [
+    ("标普500 E-mini", "gpe5-46if", "E-MINI S&P 500 -", "tff"),
+    ("纳指100 E-mini", "gpe5-46if", "NASDAQ MINI -", "tff"),
+    ("CME 比特币", "gpe5-46if", "BITCOIN - CHICAGO MERCANTILE", "tff"),
+    ("美债10年", "gpe5-46if", "UST 10Y NOTE -", "tff"),
+    ("美元指数", "gpe5-46if", "USD INDEX -", "tff"),
+    ("黄金", "6dca-aqww", "GOLD - COMMODITY EXCHANGE", "legacy"),
+    ("WTI原油", "6dca-aqww", "WTI-PHYSICAL - NEW YORK MERCANTILE", "legacy"),
+]
+
+
+def scan_cftc_cot(weeks=156):
+    """CFTC Commitments of Traders weekly: speculator net position, WoW change and 3y COT index."""
+    import urllib.parse
+    from datetime import timedelta
+    since = (datetime.now(timezone.utc) - timedelta(weeks=weeks)).strftime("%Y-%m-%d")
+    out = []
+    for label, ds, pat, kind in COT_CONTRACTS:
+        where = f"market_and_exchange_names like '{pat}%' AND report_date_as_yyyy_mm_dd >= '{since}'"
+        q = urllib.parse.urlencode({"$where": where, "$order": "report_date_as_yyyy_mm_dd DESC", "$limit": 2000})
+        try:
+            req = urllib.request.Request(f"https://publicreporting.cftc.gov/resource/{ds}.json?{q}",
+                                         headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read())
+        except Exception as e:
+            out.append({"label": label, "error": str(e)[:80]})
+            continue
+        if not data:
+            out.append({"label": label, "error": "no data"})
+            continue
+        by_name = defaultdict(list)
+        for row in data:
+            by_name[row.get("market_and_exchange_names") or ""].append(row)
+        name = max(by_name, key=lambda n: float(by_name[n][0].get("open_interest_all") or 0))
+        hist = sorted(by_name[name], key=lambda x: x.get("report_date_as_yyyy_mm_dd") or "", reverse=True)
+
+        def net(row):
+            if kind == "tff":
+                lv = float(row.get("lev_money_positions_long") or 0) - float(row.get("lev_money_positions_short") or 0)
+                am = float(row.get("asset_mgr_positions_long") or 0) - float(row.get("asset_mgr_positions_short") or 0)
+                return lv, am
+            nc = float(row.get("noncomm_positions_long_all") or 0) - float(row.get("noncomm_positions_short_all") or 0)
+            return nc, None
+
+        cur_spec, cur_am = net(hist[0])
+        prev_spec = net(hist[1])[0] if len(hist) > 1 else cur_spec
+        series = [net(x)[0] for x in hist]
+        lo, hi = min(series), max(series)
+        cot_idx = round((cur_spec - lo) / (hi - lo) * 100.0, 1) if hi > lo else 50.0
+        oi = float(hist[0].get("open_interest_all") or 0)
+        signal = "投机盘极端拥挤多头(警惕反转)" if cot_idx >= 90 else ("投机盘极端拥挤空头(潜在逼空)" if cot_idx <= 10 else "中性")
+        out.append({
+            "label": label,
+            "market": name,
+            "report_date": (hist[0].get("report_date_as_yyyy_mm_dd") or "")[:10],
+            "kind": kind,
+            "spec_role": "杠杆基金(Lev Money)" if kind == "tff" else "非商业投机盘",
+            "spec_net": int(cur_spec),
+            "spec_net_chg": int(cur_spec - prev_spec),
+            "spec_net_pct_oi": round(cur_spec / oi * 100.0, 1) if oi else 0.0,
+            "asset_mgr_net": int(cur_am) if cur_am is not None else None,
+            "open_interest": int(oi),
+            "cot_index_3y": cot_idx,
+            "weeks": len(series),
+            "signal": signal,
+        })
+    return out
+
+
 def main():
     t0 = time.time()
     funds, resonance = scan_13f_resonance()
     insiders = scan_form4_insiders(max_entries=60, min_usd=50000.0)
+    try:
+        activists = scan_13d_activists(days=14)
+    except Exception as e:
+        print(f"13D scan failed: {e}")
+        activists = []
+    try:
+        cot = scan_cftc_cot()
+    except Exception as e:
+        print(f"COT scan failed: {e}")
+        cot = []
     out = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "elapsed_sec": round(time.time() - t0, 1),
         "superinvestors": funds,
         "resonance_13f": resonance,
         "insider_buys_form4": insiders,
+        "activist_13d": activists,
+        "cftc_cot": cot,
     }
     tmp = OUT_JSON + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -261,6 +396,17 @@ def main():
     for i, b in enumerate(insiders[:10], 1):
         print(f"{i:2d}. {b['ticker']:6s} {b['issuer'][:24]:24s} | ${b['total_usd']:11,.0f} @ ${b['avg_price']:7.2f} | {b['tx_date']} | {b['insider'][:18]} ({b['title'][:18]})")
 
+
+    print(f"\n=== SEC Schedule 13D Activist Stakes (last 14d, {len(activists)}) ===")
+    for i, a in enumerate(activists[:10], 1):
+        print(f"{i:2d}. {a['file_date']} {('新举牌' if a['is_initial'] else '增减持'):4s} {a['ticker']:6s} {a['company'][:26]:26s} <- {a['filer'][:30]}")
+
+    print(f"\n=== CFTC COT Weekly Positioning ({len(cot)}) ===")
+    for c in cot:
+        if c.get("error"):
+            print(f"  {c['label']}: ERR {c['error']}")
+            continue
+        print(f"  {c['label']:12s} {c['report_date']} 净头寸 {c['spec_net']:>+10,} (周变 {c['spec_net_chg']:>+9,}, 占OI {c['spec_net_pct_oi']:>+5.1f}%) COT指数 {c['cot_index_3y']:5.1f} | {c['signal']}")
 
 if __name__ == "__main__":
     main()

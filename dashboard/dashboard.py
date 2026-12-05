@@ -548,6 +548,8 @@ HTML = r"""<!DOCTYPE html>
       <button class="btn us-tab" data-tab="ibkr" style="padding:4px 10px;font-size:12px;border-color:#60a5fa;color:#93c5fd;">🏦 IBKR 模拟盘持仓 / 挂单</button>
       <button class="btn us-tab" data-tab="r13f" style="padding:4px 10px;font-size:12px;">🔥 13F 顶级大佬共振池</button>
       <button class="btn us-tab" data-tab="form4" style="padding:4px 10px;font-size:12px;">🕵️ Form 4 高管真金增持</button>
+      <button class="btn us-tab" data-tab="d13" style="padding:4px 10px;font-size:12px;">🎯 13D 机构举牌(5%+)</button>
+      <button class="btn us-tab" data-tab="cot" style="padding:4px 10px;font-size:12px;">📊 CFTC COT 期货大户持仓</button>
     </div>
     <div id="usStockMeta" style="font-size:11px;color:var(--muted);"></div>
   </div>
@@ -561,7 +563,7 @@ HTML = r"""<!DOCTYPE html>
   </section>
 
   <section class="tab-pane" data-pane="radar">
-<div class="section-title" style="margin-top:16px;" id="multi-scout-card">🔭 全渠道交易员招人雷达（OKX · Binance · Bitget · Bybit · Gate · HL 严选 · Hyperdash · HL 金库） <span id="scoutBadge" class="badge b-blue">加载中</span></div>
+<div class="section-title" style="margin-top:16px;" id="multi-scout-card">🔭 全渠道交易员招人雷达（OKX · Binance · Bitget · Bybit · Gate · HL 严选 · Hyperdash · HL 金库 · Drift · Polymarket） <span id="scoutBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -573,6 +575,8 @@ HTML = r"""<!DOCTYPE html>
       <button class="btn scout-tab" data-tab="hl_strict" style="padding:4px 10px;font-size:12px;">🧬 HL 四层严选</button>
       <button class="btn scout-tab" data-tab="hyperdash" style="padding:4px 10px;font-size:12px;">⚡ Hyperdash 中户聪明钱</button>
       <button class="btn scout-tab" data-tab="hl_vault" style="padding:4px 10px;font-size:12px;">🏦 HL 金库榜</button>
+      <button class="btn scout-tab" data-tab="drift" style="padding:4px 10px;font-size:12px;">🟣 Drift(Solana) 金库</button>
+      <button class="btn scout-tab" data-tab="polymarket" style="padding:4px 10px;font-size:12px;">🔮 Polymarket 聪明钱</button>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <span id="scoutMsg" style="font-size:11px;color:var(--muted);"></span>
@@ -1577,6 +1581,30 @@ async function loadAll() {
           <td style="font-size:11px;color:var(--muted);">${hs}</td>
         </tr>`;
       }).join('') : '<tr><td colspan="6" class="empty">暂无 13F 共振数据</td></tr>';
+    } else if (_usStockTab === 'd13') {
+      const d13 = rd.activist_13d || [];
+      th.innerHTML = '<tr><th>披露日</th><th>类型</th><th>代码</th><th>被举牌公司</th><th>举牌方（持股 ≥5%）</th></tr>';
+      tb.innerHTML = d13.length ? d13.map(a => `<tr>
+        <td>${a.file_date || '-'}</td>
+        <td>${a.is_initial ? '<span class="badge b-long">首次举牌</span>' : '<span class="badge b-blue">增减持修订</span>'}</td>
+        <td><b>${a.ticker}</b></td>
+        <td><a href="${a.sec_url||'#'}" target="_blank" style="color:#93c5fd;text-decoration:none;">${a.company||'-'}</a></td>
+        <td style="font-size:11px;color:var(--muted);">${a.filer||'-'}</td>
+      </tr>`).join('') : '<tr><td colspan="5" class="empty">近 14 天暂无 13D 举牌数据（等待下次 SEC 扫描）</td></tr>';
+    } else if (_usStockTab === 'cot') {
+      const cot = rd.cftc_cot || [];
+      th.innerHTML = '<tr><th>合约</th><th>报告日</th><th>投机盘口径</th><th>净头寸</th><th>周变化</th><th>净头寸/OI</th><th>资管净头寸</th><th>3年COT指数</th><th>信号</th></tr>';
+      tb.innerHTML = cot.length ? cot.map(c => c.error ? `<tr><td><b>${c.label}</b></td><td colspan="8" style="color:#fca5a5;">${c.error}</td></tr>` : `<tr>
+        <td><b>${c.label}</b><div style="font-size:10px;color:var(--muted)">${c.market||''}</div></td>
+        <td>${c.report_date}</td>
+        <td style="font-size:11px;color:var(--muted);">${c.spec_role}</td>
+        <td class="${c.spec_net>=0?'up':'down'}"><b>${c.spec_net>=0?'+':''}${Number(c.spec_net).toLocaleString()}</b></td>
+        <td class="${c.spec_net_chg>=0?'up':'down'}">${c.spec_net_chg>=0?'+':''}${Number(c.spec_net_chg).toLocaleString()}</td>
+        <td>${c.spec_net_pct_oi>=0?'+':''}${Number(c.spec_net_pct_oi).toFixed(1)}%</td>
+        <td>${c.asset_mgr_net===null||c.asset_mgr_net===undefined?'-':((c.asset_mgr_net>=0?'+':'')+Number(c.asset_mgr_net).toLocaleString())}</td>
+        <td><b style="color:${c.cot_index_3y>=90?'#f87171':(c.cot_index_3y<=10?'#4ade80':'inherit')}">${Number(c.cot_index_3y).toFixed(1)}</b></td>
+        <td style="font-size:11px;">${c.signal}</td>
+      </tr>`).join('') : '<tr><td colspan="9" class="empty">暂无 COT 数据（等待下次 SEC 扫描）</td></tr>';
     } else {
       th.innerHTML = '<tr><th>代码</th><th>公司名称</th><th>买入金额 (USD)</th><th>成交均价 / 股数</th><th>交易日期</th><th>高管 / 股东</th></tr>';
       tb.innerHTML = f4.length ? f4.map(b => `<tr>
@@ -1710,6 +1738,41 @@ async function loadAll() {
         <td>${Number(x.days||0)}天 / ${Number(x.cop||0)}人</td>
         <td>${x.position_show?'<span class="badge b-long">公开('+(x.open_pos_cnt||0)+'仓)</span>':'<span class="badge">隐藏/空</span>'}</td>
       </tr>`).join('') : '<tr><td colspan="10" class="empty">暂无 Gate 过线数据</td></tr>';
+    } else if (tab === 'drift') {
+      const v = _scoutData.drift_vaults || {};
+      const items = v.items || [];
+      note.innerHTML = (v.note || '') + (v.updated_at ? ' · ' + String(v.updated_at).replace('T',' ').replace('Z',' UTC') : '') + (v.stale ? ' · <span style="color:#fca5a5;">⚠️ 本轮拉取失败，显示上次快照</span>' : '');
+      head.innerHTML = '<tr><th>#</th><th>金库名称 (直达Drift)</th><th>档位 / 评分</th><th>当前净入金</th><th>已兑现累计盈利</th><th>业绩分成 / 管理费</th><th>管理人净入金占比</th><th>运行天数</th></tr>';
+      body.innerHTML = items.length ? items.map((x, i) => `<tr>
+        <td>${i+1}</td>
+        <td><a href="${x.url}" target="_blank" style="color:#93c5fd;"><b>${x.name}</b></a><div style="font-size:10px;color:var(--muted)">${x.address}</div></td>
+        <td><span class="badge ${x.tier==='S'?'b-long':(x.tier==='A'?'b-blue':'b-yellow')}">${x.tier}档</span> ${Number(x.score||0).toFixed(1)}</td>
+        <td>${fmtK(x.net_deposits||0)}</td>
+        <td class="up">+${fmtK(x.implied_realized_profit||0)}</td>
+        <td>${Number(x.profit_share_pct||0).toFixed(0)}% / ${Number(x.management_fee_pct||0).toFixed(1)}%</td>
+        <td class="${Number(x.manager_skin_pct||0)<0?'warn':''}">${Number(x.manager_skin_pct||0).toFixed(1)}%${Number(x.manager_skin_pct||0)<0?' <span style="font-size:10px;color:var(--muted)">(已提走分成)</span>':''}</td>
+        <td>${x.age_days ?? '-'} 天</td>
+      </tr>`).join('') : '<tr><td colspan="8" class="empty">暂无 Drift 金库数据</td></tr>';
+    } else if (tab === 'polymarket') {
+      const pm = _scoutData.polymarket || {};
+      const items = pm.items || [];
+      const hot = (pm.hot_markets || []).slice(0, 8);
+      const hotTxt = hot.length ? '<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;">' + hot.map(m => `<a href="${m.url}" target="_blank" style="text-decoration:none;"><span class="badge b-blue">${m.prob0_pct!==null?m.prob0_pct+'% ':''}${m.outcome0} · ${String(m.question).slice(0,46)} · 24h ${fmtK(m.volume24h||0)}</span></a>`).join('') + '</div>' : '';
+      note.innerHTML = (pm.note || '') + (pm.updated_at ? ' · ' + String(pm.updated_at).replace('T',' ').replace('Z',' UTC') : '') + (pm.stale ? ' · <span style="color:#fca5a5;">⚠️ 本轮拉取失败，显示上次快照</span>' : '') + '<div style="margin-top:6px;"><b>🔥 24h 热门宏观/事件盘口（市场共识概率）</b></div>' + hotTxt;
+      head.innerHTML = '<tr><th>#</th><th>钱包 (直达Polymarket)</th><th>评分</th><th>月度盈利</th><th>月度效率</th><th>历史盈利</th><th>月成交额</th><th>当前持仓</th><th>最大单笔持仓</th></tr>';
+      body.innerHTML = items.length ? items.map((x, i) => {
+        const tp = x.top_position || null;
+        return `<tr>
+        <td>${i+1}</td>
+        <td><a href="${x.url}" target="_blank" style="color:#93c5fd;"><b>${x.name}</b></a><div style="font-size:10px;color:var(--muted)">${x.address.slice(0,10)}..${x.address.slice(-4)}</div></td>
+        <td><b>${Number(x.score||0).toFixed(1)}</b></td>
+        <td class="up">+${fmtK(x.pnl_month||0)}</td>
+        <td>${Number(x.edge_month_pct||0).toFixed(1)}%</td>
+        <td class="${Number(x.pnl_all||0)>=0?'up':'down'}">${x.pnl_all===null?'-':((x.pnl_all>=0?'+':'')+fmtK(x.pnl_all))}</td>
+        <td>${fmtK(x.volume_month||0)}</td>
+        <td>${x.open_positions!==undefined ? (x.open_positions + ' 笔 / ' + fmtK(x.open_value||0)) : '-'}</td>
+        <td style="font-size:11px;color:var(--muted);">${tp ? (String(tp.title).slice(0,40) + ' · ' + tp.outcome + ' @' + Number(tp.avg_price).toFixed(2) + '→' + Number(tp.current_price).toFixed(2)) : '-'}</td>
+      </tr>`; }).join('') : '<tr><td colspan="9" class="empty">暂无 Polymarket 数据</td></tr>';
     } else if (tab === 'okx') {
       const o = _scoutData.okx || {};
       const items = o.items || [];
@@ -1792,7 +1855,9 @@ async function loadAll() {
         const hs = ((d.hl_strict||{}).items||[]).length;
         const hd = ((d.hyperdash||{}).items||[]).length;
         const hv = ((d.hl_vault||{}).items||[]).length;
-        badge.textContent = 'OKX ' + ok + ' · BN ' + bn + ' · BG ' + bg + ' · BY ' + by + ' · GT ' + gt + ' · HL严选 ' + hs + ' · HD ' + hd + ' · 金库 ' + hv;
+        const dr = ((d.drift_vaults||{}).items||[]).length;
+        const pmc = ((d.polymarket||{}).items||[]).length;
+        badge.textContent = 'OKX ' + ok + ' · BN ' + bn + ' · BG ' + bg + ' · BY ' + by + ' · GT ' + gt + ' · HL严选 ' + hs + ' · HD ' + hd + ' · HL金库 ' + hv + ' · Drift ' + dr + ' · Poly ' + pmc;
       }
       if (msg && d.updated_at) msg.textContent = '更新于 ' + d.updated_at.replace('T',' ').replace('Z',' UTC');
       renderScoutTab(_scoutTab);
@@ -2955,6 +3020,10 @@ class Handler(BaseHTTPRequestHandler):
                 "items": list(hls.get("passed") or []),
             }
             hlv = read_json("/home/opc/okx-paper-copy/hl_vault_rank.json", {})
+            gsc = read_json("/home/opc/okx-paper-copy/global_scout.json", {})
+            if isinstance(gsc, dict):
+                data["drift_vaults"] = gsc.get("drift_vaults") or {}
+                data["polymarket"] = gsc.get("polymarket") or {}
             data["hl_vault"] = {
                 "ok": bool(hlv.get("vaults")),
                 "updated_at": hlv.get("updated_at") or "",

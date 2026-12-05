@@ -6,4 +6,4 @@ After=network-online.target
 Type=oneshot
 User=opc
 WorkingDirectory=/home/opc/us-stock-radar
-ExecStart=/home/opc/us-stock-radar/.venv/bin/python /home/opc/us-stock-radar/sec_radar.py
+ExecStart=/usr/bin/timeout 240 /usr/bin/python3 /home/opc/us-stock-radar/sec_radar.py
