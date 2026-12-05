@@ -103,3 +103,35 @@ def send_card(title, lines, color="blue", buttons=None, base_dir=None, retries=(
             if wait_s > 0:
                 time.sleep(wait_s)
     return False
+
+
+def send_trade_alert(venue_tag, trader_name, action, inst_id, side, detail_lines, color=None, base_dir=None):
+    """Non-blocking Feishu card push for paper-copy position changes (OPEN/CLOSE/PARTIAL)."""
+    import threading
+    from datetime import datetime, timezone, timedelta
+
+    act_u = str(action or "").upper()
+    if act_u == "OPEN":
+        icon, act_zh, def_col = "🟢", "模拟开仓", "green"
+    elif act_u in ("PARTIAL", "REDUCE"):
+        icon, act_zh, def_col = "🟠", "模拟减仓", "orange"
+    else:
+        icon, act_zh, def_col = "🔴", "模拟平仓", "red"
+    side_zh = "做多 🟢" if str(side).lower() in ("long", "buy") else ("做空 🔴" if str(side).lower() in ("short", "sell") else str(side))
+    now_cst = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S +08:00")
+    title = f"{icon} [{venue_tag}] {act_zh} | {trader_name} · {inst_id}"
+    lines = [
+        f"**席位**：{trader_name}（`{venue_tag}`）",
+        f"**合约 / 方向**：`{inst_id}` · **{side_zh}**",
+        *list(detail_lines or []),
+        f"**时间**：{now_cst}",
+    ]
+    col = color or def_col
+
+    def _run():
+        try:
+            send_card(title, lines, color=col, base_dir=base_dir or "/home/opc/okx-paper-copy")
+        except Exception as e:
+            print(f"[hl_notify] trade_alert err: {e}", flush=True)
+
+    threading.Thread(target=_run, daemon=True).start()

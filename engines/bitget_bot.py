@@ -3,6 +3,7 @@
 """bitget_bot.py — Bitget Futures Copy-Trading Paper Engine (direct HTTP, compatible with CEX 6-seat MOM pool)."""
 import argparse
 import json
+import hl_notify
 import os
 import sys
 import time
@@ -285,6 +286,16 @@ def step(state):
                 ignored.add(k)
                 state["ignored_baseline"] = sorted(ignored)
             print(f"[{now_iso()}] CLOSE {pos['inst_id']} {pos['side']} net={net:+.2f}U ({close_reason})", flush=True)
+            hl_notify.send_trade_alert(
+                "BG模拟", LEADER_NAME, "CLOSE", pos["inst_id"], pos["side"],
+                [
+                    f"**开仓价 → 平仓价**：`{float(pos.get('entry_px') or 0):.4f}` → `{float(exec_px):.4f}`",
+                    f"**净盈亏**：`{net:+.2f} U`（原因：`{close_reason}`）",
+                    f"**最新现金**：`{float(state.get('cash_balance') or 0):.2f} U`",
+                ],
+                color=("green" if net >= 0 else "red"),
+                base_dir=BASE_DIR,
+            )
 
     # 2. Open new positions (15% total / 8% single margin budget * _mom_size_mult, 3x max lever)
     total_leader_m = sum(lp["pos_margin"] for lp in leader_map.values() if lp["pos_margin"] > 0)
@@ -350,6 +361,14 @@ def step(state):
             "mom_mult": mom_m,
         })
         print(f"[{now_iso()}] OPEN {inst_fmt} {lp['side']} {lp['lever']}x margin={my_margin:.2f}U (mult={mom_m:.2f}x)", flush=True)
+        hl_notify.send_trade_alert(
+            "BG模拟", LEADER_NAME, "OPEN", inst_fmt, lp["side"],
+            [
+                f"**杠杆 / 保证金**：`{lp['lever']:.1f}x` · `{my_margin:.2f} U`（倍率 `{mom_m:.2f}x`）",
+                f"**入场价**：`{float(entry_px):.4f}`（带单员 `{float(lp.get('entry') or 0):.4f}`）",
+            ],
+            base_dir=BASE_DIR,
+        )
 
     # 3. Finalize equity & drawdown
     eq = float(state["cash_balance"]) + sum(

@@ -462,6 +462,16 @@ def close_position(state, state_path, trades_path, sub_id, exec_ref_px, cfg, rea
         f"[{state['leader_code']}] CLOSE {p['inst_id']} {p['side'].upper()} qty={qty:.6f} "
         f"entry={float(p['entry_px']):.4f} close={close_px:.4f} net_pnl={actual_net_pnl:+.2f}U ({roi_pct:+.1f}%) reason={reason}"
     )
+    hl_notify.send_trade_alert(
+        "HL模拟", state.get("leader_name") or state["leader_code"], "CLOSE", p["inst_id"], p["side"],
+        [
+            f"**开仓价 → 平仓价**：`{float(p['entry_px']):.4f}` → `{close_px:.4f}`",
+            f"**净盈亏**：`{actual_net_pnl:+.2f} U`（`{roi_pct:+.1f}%` · 原因：`{reason}`）",
+            f"**最新净值**：`{float(state.get('last_equity') or 0):.2f} U`",
+        ],
+        color=("green" if actual_net_pnl >= 0 else "red"),
+        base_dir=BASE_DIR,
+    )
 
 
 def fetch_latest_leader_add_px(addr, coin, side, lookback_sec=600):
@@ -603,6 +613,14 @@ def open_position(state, state_path, trades_path, lp, target_margin, my_lever, c
     log(
         f"[{state['leader_code']}] OPEN {lp['inst_id']} {lp['side'].upper()} {my_lever:.1f}x "
         f"qty={qty:.6f} margin={target_margin:.2f}U entry={entry_px:.4f} (leader={lp['leader_open_px']:.4f}, drift={drift_pct:+.2f}%)"
+    )
+    hl_notify.send_trade_alert(
+        "HL模拟", state.get("leader_name") or state["leader_code"], "OPEN", lp["inst_id"], lp["side"],
+        [
+            f"**杠杆 / 保证金**：`{my_lever:.1f}x` · `{target_margin:.2f} U`",
+            f"**入场价**：`{entry_px:.4f}`（带单员 `{float(lp['leader_open_px']):.4f}` · 偏离 `{drift_pct:+.2f}%`）",
+        ],
+        base_dir=BASE_DIR,
     )
     return True
 
@@ -1069,6 +1087,12 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
                         }
                         _commit(state, [ev], state_path, trades_path)
                         log(f"[{code}] PARTIAL CLOSE {p['inst_id']} {reduce_frac*100:.0f}% net_pnl={net_pnl:+.2f}U")
+                        hl_notify.send_trade_alert(
+                            "HL模拟", state.get("leader_name") or code, "PARTIAL", p["inst_id"], p["side"],
+                            [f"**减仓比例**：`{reduce_frac*100:.0f}%` · 本次净盈亏 `{net_pnl:+.2f} U`"],
+                            color=("green" if net_pnl >= 0 else "orange"),
+                            base_dir=BASE_DIR,
+                        )
 
     # Auto-retire draining accounts once all positions are cleanly closed
     if state.get("lifecycle_status") == "draining" and len(state.get("open_positions") or {}) == 0:

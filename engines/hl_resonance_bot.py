@@ -413,6 +413,15 @@ def close_position(state, state_path, trades_path, sub_id, exec_ref_px, cfg, rea
         f"[RESONANCE-v2.3] CLOSE {p['inst_id']} {p['side'].upper()} qty={qty:.6f} "
         f"entry={float(p['entry_px']):.4f} close={close_px:.4f} net_pnl={actual_net_pnl:+.2f}U ({roi_pct:+.1f}%) reason={reason}"
     )
+    hl_notify.send_trade_alert(
+        "HL共振", "HL聪明钱共振", "CLOSE", p["inst_id"], p["side"],
+        [
+            f"**开仓价 → 平仓价**：`{float(p['entry_px']):.4f}` → `{close_px:.4f}`",
+            f"**净盈亏**：`{actual_net_pnl:+.2f} U`（`{roi_pct:+.1f}%` · 原因：`{reason}`）",
+        ],
+        color=("green" if actual_net_pnl >= 0 else "red"),
+        base_dir=BASE_DIR,
+    )
     return True
 
 
@@ -819,6 +828,14 @@ def fill_limit_order(state, state_path, trades_path, order, cfg, now_ts, price_t
     log(
         f"[RESONANCE-v2.5] LIMIT FILLED ({pos['trigger_mode']}) {pos['inst_id']} {side.upper()} {lever:.1f}x "
         f"qty={qty:.6f} limit={limit_px:.4f} (vs trigger={trigger_px:.4f}, drift={fill_drift_pct:+.2f}%) margin={target_margin:.2f}U"
+    )
+    hl_notify.send_trade_alert(
+        "HL共振", "HL聪明钱共振", "OPEN", pos["inst_id"], side,
+        [
+            f"**杠杆 / 保证金**：`{lever:.1f}x` · `{target_margin:.2f} U`（模式：`{pos['trigger_mode']}`）",
+            f"**限价成交**：`{limit_px:.4f}`（触发价 `{trigger_px:.4f}` · 偏离 `{fill_drift_pct:+.2f}%`）",
+        ],
+        base_dir=BASE_DIR,
     )
     return True
 
