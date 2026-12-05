@@ -158,6 +158,9 @@ def resolve_target_basket(ib, radar, nav_usd):
             break
         if float(b.get("total_usd") or 0.0) < 100000.0:
             continue
+        _apx = float(b.get("avg_price") or 0.0)
+        if _apx < 5.0 or _apx > 5000.0:
+            continue
         iss_u = (b.get("issuer") or "").upper()
         if any(w in iss_u for w in ("FUND", "TRUST", "ETF", "REIT", "INCOME")):
             continue
