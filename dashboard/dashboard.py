@@ -470,6 +470,7 @@ HTML = r"""<!DOCTYPE html>
     <b>v2.5-revB</b> · 自动熔断：净值&lt;92% 或 账户总额峰值回撤≥8% · 单仓硬止损 -20%（3x上限 · 单仓≤15% / 总仓≤30% / 计划止损风险≤6% · 建仓成本偏离 [-3%,+1.5%]）｜ 跨账户单币同向：全部活跃账户合权益 × 2.5% 风险 / 35% 名义（跨进程原子锁） ｜ 每日 08:15 串行链：扫描 → 体检 → 周日换池 (CST)
   </div>
   <div id="hlApproveBar" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:8px;background:#24191b;border:1px solid #f87171;font-size:13px;"></div>
+  <div id="hlPoolSummary" style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:6px;background:#161d2b;border:1px solid var(--border);color:#cbd5e1;">🏦 HL 单人中央母池加载中…</div>
   <div id="hlPortExp" style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:6px;background:#161d2b;border:1px solid var(--border);color:var(--muted);">📊 HL 组合总敞口计算中…</div>
   <table>
     <thead><tr><th>席位</th><th>体检状态</th><th>实时净值 / ROI</th><th>当前回撤</th><th>持仓 / 平仓</th><th>带单员链上权益</th><th>有效杠杆</th><th>日均单量</th><th>预警 / 退出明细</th><th>人工审批</th></tr></thead>
@@ -524,9 +525,10 @@ HTML = r"""<!DOCTYPE html>
   </div>
   <div style="margin-bottom:12px;padding:10px;border:1px solid rgba(148,163,184,0.16);border-radius:10px;background:rgba(15,23,42,0.45);">
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-      <div style="font-size:12px;font-weight:600;color:#e2e8f0;">🛡️ 在位 6 金库体检与一键换库 <span style="font-weight:400;color:var(--muted);">（HL 实盘有 4 天锁定期，建议周/双周按预警审批换库；HLP 固定压舱石）</span></div>
+      <div style="font-size:12px;font-weight:600;color:#e2e8f0;">🛡️ 在位 6 金库体检与一键换库 <span style="font-weight:400;color:var(--muted);">（用户金库 1 天 / HLP 4 天锁定期，建议低频按预警审批换库；HLP 固定压舱石）</span></div>
       <span id="hlVaultSwapMsg" style="font-size:11px;color:#93c5fd;"></span>
     </div>
+    <div id="hlVaultPoolSummary" style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:6px;background:#161d2b;border:1px solid var(--border);color:#cbd5e1;">🏦 HL 金库中央母池加载中…</div>
     <table>
       <thead><tr><th>席位</th><th>体检状态</th><th>净值 / ROI</th><th>回撤</th><th>TVL / 变化</th><th>30D / 榜内</th><th>预警明细</th><th>一键换库</th></tr></thead>
       <tbody id="hlVaultSeatRows"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
@@ -1383,6 +1385,16 @@ async function loadAll() {
     fetch('/api/hl_vault_rotation').then(r => r.json()).then(d => {
       const tb = document.getElementById('hlVaultSeatRows');
       if (!tb || !d || !Array.isArray(d.seats)) return;
+      const vpSum = document.getElementById('hlVaultPoolSummary');
+      if (vpSum) {
+        const fixed = Number(d.total_fixed_capital || 6000);
+        const pc = Number(d.pool_cash || 0);
+        const actEq = d.seats.reduce((acc, x) => acc + Number(x.equity || 0), 0);
+        const totEq = actEq + pc;
+        const roi = fixed > 0 ? ((totEq - fixed) / fixed * 100) : 0;
+        const rCls = roi >= 0 ? 'up' : 'down';
+        vpSum.innerHTML = `🏦 <b>HL 金库中央母池</b>（总本金 ${fixed.toFixed(0)} U · 换库0.75x试岗 · 单库>25%收割）｜ 总权益 <b class="${rCls}">${totEq.toFixed(2)} U (${roi>=0?'+':''}${roi.toFixed(2)}%)</b> ｜ 在跑 ${d.seats.length}/6 席 · 中央现金池 <b>${pc.toFixed(2)} U</b>`;
+      }
       _hlVaultActiveAddrs = new Set((d.active_addresses || []).map(a => String(a).toLowerCase()));
       const backups = d.backups || [];
       const optHtml = backups.length
@@ -1902,6 +1914,16 @@ async function loadAll() {
       };
       const stInfo = stMap[h.overall] || ['b-blue', '未知'];
       badge.className = 'badge ' + stInfo[0];
+      const hpSum = document.getElementById('hlPoolSummary');
+      if (hpSum) {
+        const fixed = Number(h.total_fixed_capital || 6000);
+        const pc = Number(h.pool_cash || 0);
+        const actEq = (h.active || []).reduce((acc, x) => acc + Number(x.eq || 0), 0);
+        const totEq = actEq + pc;
+        const roi = fixed > 0 ? ((totEq - fixed) / fixed * 100) : 0;
+        const rCls = roi >= 0 ? 'up' : 'down';
+        hpSum.innerHTML = `🏦 <b>HL 单人中央母池</b>（总本金 ${fixed.toFixed(0)} U · 新人0.75x试岗 · 单席>25%空仓收割）｜ 总权益 <b class="${rCls}">${totEq.toFixed(2)} U (${roi>=0?'+':''}${roi.toFixed(2)}%)</b> ｜ 在跑 ${(h.active||[]).length}/6 席 · 中央现金池 <b>${pc.toFixed(2)} U</b>`;
+      }
       const retTxt = (h.retired_hl && h.retired_hl.length) ? (' · 已退役 ' + h.retired_hl.length) : '';
       const scanTag = h.scan_failed
         ? ' · 扫描失败(已禁替补/换池)'
@@ -3067,6 +3089,8 @@ class Handler(BaseHTTPRequestHandler):
                 seen_codes = {r.get("code") for r in act_list if r.get("code")}
                 # Ensure any active leader in hl_leaders.json (e.g., freshly added backup) appears immediately
                 lcfg = read_json("/home/opc/okx-paper-copy/hl_leaders.json", {})
+                snap["pool_cash"] = round(float(lcfg.get("pool_cash") or 0.0), 2)
+                snap["total_fixed_capital"] = float(lcfg.get("total_fixed_capital") or 6000.0)
                 retired_s = _retired_codes()
                 scan_d = read_json("/home/opc/okx-paper-copy/hl_leader_scan.json", {})
                 scan_by_code = {x.get("code"): x for x in (scan_d.get("passed") or []) if x.get("code")}
