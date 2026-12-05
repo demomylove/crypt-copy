@@ -990,18 +990,21 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
     peak_perf = max(float(state.get("peak_equity") or eq_perf), eq_perf)
     cdd_perf = ((peak_perf - eq_perf) / peak_perf * 100.0) if peak_perf > 0 else 0.0
     n_closed_perf = int(state.get("wins") or 0) + int(state.get("losses") or 0)
+    c_dd_lim = 15.0 if roi_perf >= 15.0 else 6.0
     if not cfg.get("perf_raise_enabled", True):
         perf_mult, perf_tier, perf_reason = 1.0, "B", "已关闭动态涨薪"
-    elif roi_perf <= -2.0 or cdd_perf >= 4.0:
-        perf_mult, perf_tier, perf_reason = 0.60, "C", "回撤/浮亏降权(-40%)"
-    elif roi_perf >= 8.0 and cdd_perf <= 3.0 and n_closed_perf >= 3:
-        perf_mult, perf_tier, perf_reason = 1.50, "S", "S级优胜涨薪(+50%)"
+    elif roi_perf <= -3.0 or cdd_perf >= c_dd_lim:
+        perf_mult, perf_tier, perf_reason = 0.50, "C", "回撤/浮亏降权(0.50x)"
+    elif (roi_perf >= 8.0 and cdd_perf <= 3.0 and n_closed_perf >= 3) or (roi_perf >= 15.0 and cdd_perf <= 8.0):
+        perf_mult, perf_tier, perf_reason = 1.40, "S", "S级优胜涨薪(1.40x)"
+    elif roi_perf >= 15.0:
+        perf_mult, perf_tier, perf_reason = 1.00, "B", "高盈利高位保盈(1.00x)"
     elif roi_perf >= 3.0 and cdd_perf <= 2.5 and n_closed_perf >= 2:
-        perf_mult, perf_tier, perf_reason = 1.25, "A", "A级优胜涨薪(+25%)"
-    elif n_closed_perf == 0 and abs(roi_perf) < 1.0:
-        perf_mult, perf_tier, perf_reason = 1.00, "NEW", "新人观察(1.0x)"
+        perf_mult, perf_tier, perf_reason = 1.20, "A", "A级优胜涨薪(1.20x)"
+    elif n_closed_perf < 3 and abs(roi_perf) < 3.0:
+        perf_mult, perf_tier, perf_reason = 0.75, "NEW", "新人试岗(0.75x)"
     else:
-        perf_mult, perf_tier, perf_reason = 1.00, "B", "正常权重(1.0x)"
+        perf_mult, perf_tier, perf_reason = 1.00, "B", "正常权重(1.00x)"
     state["perf_mult"] = perf_mult
     state["perf_tier"] = perf_tier
     state["perf_reason"] = perf_reason

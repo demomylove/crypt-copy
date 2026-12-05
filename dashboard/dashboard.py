@@ -1156,7 +1156,7 @@ async function loadAll() {
       if (pool && pSum) {
         const roiCls = (pool.total_roi_pct || 0) >= 0 ? 'up' : 'down';
         const idleChips = (pool.slots || []).filter(s => s.status === 'IDLE').map(s => `Slot#${s.slot_id}:${Number(s.capital||0).toFixed(0)}U`).join(' · ');
-        pSum.innerHTML = `🏦 <b>CEX 固定总资金池</b>（总本金 ${Number(pool.total_fixed_capital||6000).toFixed(0)} U · ${pool.slot_count||6}席继承）｜ 总权益 <b class="${roiCls}">${Number(pool.total_equity||0).toFixed(2)} U (${(pool.total_roi_pct>=0?'+':'')}${Number(pool.total_roi_pct||0).toFixed(2)}%)</b> ｜ 在跑 ${pool.active_slots||0} 席 · 空闲现金 <b>${Number(pool.idle_cash||0).toFixed(2)} U</b>${idleChips ? ' (' + idleChips + ')' : ''}`;
+        pSum.innerHTML = `🏦 <b>CEX 中央母池</b>（总本金 ${Number(pool.total_fixed_capital||6000).toFixed(0)} U · 新人0.75x试岗 · 单席>25%空仓收割）｜ 总权益 <b class="${roiCls}">${Number(pool.total_equity||0).toFixed(2)} U (${(pool.total_roi_pct>=0?'+':'')}${Number(pool.total_roi_pct||0).toFixed(2)}%)</b> ｜ 在跑 ${pool.active_slots||0}/${pool.slot_count||6} 席 · 中央现金池 <b>${Number(pool.pool_cash ?? pool.idle_cash ?? 0).toFixed(2)} U</b>`;
       }
       if (pool && tBtn) {
         const on = !!pool.auto_rotate;
@@ -2251,7 +2251,7 @@ async function loadAll() {
         unmask_label: ps.unmask_label || '',
         unmask_note: ps.unmask_note || ''
       };
-    }).sort((a,b) => b.roi - a.roi);
+    }).sort((a,b) => b.termRoi - a.termRoi);
 
     const totOpen = agg.reduce((a,x)=>a+x.openVals.length,0);
     const totNotional = agg.reduce((a,x)=>a+x.openVals.reduce((b,p)=>b+Number(p.notional||0),0),0);
@@ -2306,14 +2306,17 @@ async function loadAll() {
           extraLine += `<div class="kpi-sub" style="font-size:11px;color:var(--muted);">席位交接亏损记录(原始 ${fmt(a.origCap,0)}U)：${histChips}</div>`;
         }
       }
-      const termPart = (a.origCap !== a.init)
-        ? ` · 本任 <span class="${a.termPnl>=0?'up':'down'}">${a.termPnl>=0?'+':''}${fmt(a.termPnl,2)} U</span>`
+      const skimPart = Number(ps.skimmed_to_pool || 0) > 0
+        ? ` · 已收割回池 <span class="up">+${fmt(ps.skimmed_to_pool,2)} U</span>`
+        : '';
+      const legacyPart = (a.origCap !== a.init)
+        ? ` · <span style="color:var(--muted)">席位史 ${a.cumPnl>=0?'+':''}${fmt(a.cumPnl,0)}U</span>`
         : '';
       return `
       <div class="card" style="${ps.halted ? 'border-color:rgba(248,113,113,0.45);' : ''}">
         <div class="kpi-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span>${ps.leader_name || '-'}</span>${statusChip}</div>
-        <div class="kpi-val ${a.roi>=0?'up':'down'}">${fmt(a.eq,2)} U</div>
-        <div class="kpi-sub"><b class="${a.cumPnl>=0?'up':'down'}">${a.cumPnl>=0?'+':''}${fmt(a.cumPnl,2)} U (${a.roi>=0?'+':''}${fmt(a.roi,2)}%)</b>${termPart} · 浮盈 <span class="${a.upl>=0?'up':'down'}">${a.upl>=0?'+':''}${fmt(a.upl,2)} U</span></div>
+        <div class="kpi-val ${a.termRoi>=0?'up':'down'}">${fmt(a.eq,2)} U</div>
+        <div class="kpi-sub"><b class="${a.termPnl>=0?'up':'down'}">${a.termPnl>=0?'+':''}${fmt(a.termPnl,2)} U (${a.termRoi>=0?'+':''}${fmt(a.termRoi,2)}%)</b> · 浮盈 <span class="${a.upl>=0?'up':'down'}">${a.upl>=0?'+':''}${fmt(a.upl,2)} U</span>${skimPart}${legacyPart}</div>
         <div class="kpi-sub">名义 ${fmt(a.notional,0)} U · <b class="${a.notional/a.eq>3?'warn':''}">${fmt(a.notional/Math.max(a.eq,1),2)}x 权益</b> · 保证金 ${fmt(a.locked,0)} U</div>
         <div class="kpi-sub">入场滑点 <span class="${(a.perf.slip_u||0)<0?'up':((a.perf.slip_u||0)>0?'down':'')}">${(a.perf.slip_u||0)<0?('省 '+fmt(-a.perf.slip_u,2)):((a.perf.slip_u||0)>0?('亏 '+fmt(a.perf.slip_u,2)):'0.00')} U (${(a.perf.slip_bp||0)>0?'+':''}${fmt(a.perf.slip_bp,1)} bp/${a.perf.slip_n}笔)</span></div>
         ${extraLine}

@@ -20,6 +20,8 @@ import hl_notify
 
 CST = timezone(timedelta(hours=8))
 MAX_ACTIVE_LEADERS = 6
+PROBATION_RATIO = 0.75
+SINGLE_SLOT_CAP_RATIO = 0.25
 SCAN_MAX_AGE_SEC = 26 * 3600  # daily scan window + 2h margin
 
 
@@ -170,6 +172,9 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
         }
         slot_hist = prev_hist + [this_term]
         q = list(cfg.get("retired_capital_queue") or [])
+        # Central MOM pool: sweep flat remaining cash back to central pool_cash (strict conservation)
+        if rem_cash > 0:
+            cfg["pool_cash"] = round(float(cfg.get("pool_cash") or 0.0) + rem_cash, 2)
         if rem_cash > 0 and not any(x.get("from_code") == code for x in q):
             q.append({
                 "from_code": code,
@@ -179,7 +184,7 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
                 "inherited_pnl": round(rem_cash - orig_slot_cap, 4),
                 "slot_history": slot_hist,
                 "retired_at": target["retired_at"],
-                "claimed_by": None,
+                "claimed_by": "central_pool",
             })
             cfg["retired_capital_queue"] = q
 
@@ -264,34 +269,24 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
     if not act_ok:
         return 400, {"ok": False, "error": f"{code} {act_err}"}
 
-    INHERIT_CAPITAL = False  # 2026-12-03 user decision: per-trader 1000 accounting, no capital inheritance
-    # Inherit remaining capital + cumulative loss history from oldest unclaimed retired slot
-    q = list(cfg.get("retired_capital_queue") or [])
-    inherited_slot = next((x for x in q if INHERIT_CAPITAL and not x.get("claimed_by") and x.get("status") != "written_off" and float(x.get("amount") or 0.0) > 0), None)
-    if inherited_slot is not None:
-        init_cap = round(float(inherited_slot["amount"]), 4)
-        orig_slot_cap = round(float(inherited_slot.get("original_slot_capital") or 1000.0), 4)
-        inherited_pnl = round(init_cap - orig_slot_cap, 4)
-        inherited_from = inherited_slot.get("from_code")
-        slot_history = list(inherited_slot.get("slot_history") or [])
-        if not slot_history and inherited_from:
-            slot_history = [{
-                "code": inherited_from,
-                "name": inherited_slot.get("from_name") or inherited_from,
-                "start_eq": orig_slot_cap,
-                "end_eq": init_cap,
-                "pnl": inherited_pnl,
-                "retired_at": inherited_slot.get("retired_at"),
-            }]
-        inherited_slot["claimed_by"] = code
-        inherited_slot["claimed_at"] = _utc_now_iso()
-        cfg["retired_capital_queue"] = q
+    # Central MOM pool allocation: probation = (Pool NAV / MAX_ACTIVE_LEADERS) * 0.75, strictly from pool_cash
+    avail_cash = round(float(cfg.get("pool_cash") or 0.0), 2)
+    active_eq = 0.0
+    for _al in existing_active:
+        _ast = _read_json(os.path.join(base_dir, f"state_{_al['code']}.json"), {})
+        active_eq += float(_ast.get("last_equity") or _al.get("initial_capital") or 1000.0)
+    if avail_cash >= 50.0:
+        pool_nav = active_eq + avail_cash
+        target_cap = round((pool_nav / MAX_ACTIVE_LEADERS) * PROBATION_RATIO, 2)
+        init_cap = round(min(avail_cash, max(target_cap, min(avail_cash, 100.0))), 2)
+        cfg["pool_cash"] = round(avail_cash - init_cap, 2)
     else:
-        init_cap = round(float(cfg.get("default_initial_capital", 1000.0)), 4)
-        orig_slot_cap = init_cap
-        inherited_pnl = 0.0
-        inherited_from = None
-        slot_history = []
+        # Fallback only if central pool_cash is empty on legacy bootstrap
+        init_cap = round(float(cfg.get("default_initial_capital", 1000.0)) * PROBATION_RATIO, 2)
+    orig_slot_cap = init_cap
+    inherited_pnl = 0.0
+    inherited_from = None
+    slot_history = []
 
     new_entry = {
         "code": code,

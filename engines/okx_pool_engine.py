@@ -18,6 +18,8 @@ WEBHOOK_ENV = os.path.join(BASE_DIR, "webhook.env")
 SLOT_COUNT = 6
 SLOT_ORIGINAL_CAP = 1000.0
 TOTAL_FIXED_CAP = SLOT_COUNT * SLOT_ORIGINAL_CAP  # 6000.0 U
+PROBATION_RATIO = 0.75           # 新人试岗初始拨款 = 母池均额 × 0.75
+SINGLE_SLOT_CAP_RATIO = 0.25     # 单席空仓净值超母池 25% 自动收割回中央池
 COOLDOWN_DAYS = 30
 VOLUNTARY_COOLDOWN_DAYS = 3
 CHALLENGER_MIN_AGE_DAYS = 14.0     # 在岗满14天才参与末位挑战者考核
@@ -203,8 +205,8 @@ def init_or_load_pool():
 def sync_pool():
     """Sync live equities from state_*.json into okx_pool.json and return computed summary."""
     pool = init_or_load_pool()
+    pool_cash = round(float(pool.get("pool_cash") or 0.0), 2)
     total_eq = 0.0
-    idle_cash = 0.0
     active_count = 0
 
     active_slots_ref = []
@@ -230,31 +232,31 @@ def sync_pool():
             term_roi_pct = ((cur_eq - term_init) / term_init * 100.0) if term_init > 0 else 0.0
             n_closed = (int(st.get("wins") or 0) + int(st.get("losses") or 0)) if st else 0
             below_ma_underwater = (term_roi_pct < 0.0 and len(hist_eq) >= 5 and cur_eq < eq_ma * 0.98)
-            c_dd_limit = 15.0 if term_roi_pct >= 15.0 else 8.0
+            c_dd_limit = 15.0 if term_roi_pct >= 15.0 else 6.0
             if term_roi_pct <= -3.0 or cur_dd >= c_dd_limit or below_ma_underwater:
                 ec_mult = 0.50
                 perf_tier = "C"
-                perf_reason = "亏损/回撤降权(-50%)"
-            elif term_roi_pct >= 15.0 and cur_dd <= 8.0:
-                ec_mult = 1.50
+                perf_reason = "亏损/回撤降权(0.50x)"
+            elif (term_roi_pct >= 8.0 and cur_dd <= 3.0 and n_closed >= 3) or (term_roi_pct >= 15.0 and cur_dd <= 8.0):
+                ec_mult = 1.40
                 perf_tier = "S"
-                perf_reason = "S级优胜涨薪(+50%)"
+                perf_reason = "S级优胜涨薪(1.40x)"
             elif term_roi_pct >= 15.0:
                 ec_mult = 1.00
                 perf_tier = "B"
-                perf_reason = "高盈利高位保盈(回退1.0x)"
-            elif term_roi_pct >= 5.0 and cur_dd <= 6.0:
-                ec_mult = 1.25
+                perf_reason = "高盈利高位保盈(1.00x)"
+            elif (term_roi_pct >= 3.0 and cur_dd <= 2.5 and n_closed >= 2) or (term_roi_pct >= 5.0 and cur_dd <= 6.0):
+                ec_mult = 1.20
                 perf_tier = "A"
-                perf_reason = "A级优胜涨薪(+25%)"
-            elif len(hist_eq) < 5 and n_closed == 0 and abs(term_roi_pct) < 2.0:
-                ec_mult = 1.00
+                perf_reason = "A级优胜涨薪(1.20x)"
+            elif n_closed < 3 and abs(term_roi_pct) < 3.0:
+                ec_mult = 0.75
                 perf_tier = "NEW"
-                perf_reason = "新人观察(上限1.0x)"
+                perf_reason = "新人试岗(0.75x)"
             else:
                 ec_mult = 1.00
                 perf_tier = "B"
-                perf_reason = "正常权重"
+                perf_reason = "正常权重(1.00x)"
             sl["eq_ma"] = eq_ma
             sl["ec_mult"] = ec_mult
             sl["perf_tier"] = perf_tier
@@ -274,8 +276,12 @@ def sync_pool():
             sl["effective_mult"] = 1.0
             sl["perf_tier"] = "IDLE"
             sl["perf_reason"] = "空席"
-            total_eq += float(sl.get("capital") or 0.0)
-            idle_cash += float(sl.get("capital") or 0.0)
+            # Sweep legacy idle-slot balance into central pool_cash (strict conservation)
+            rem_idle = round(float(sl.get("capital") or 0.0), 2)
+            if rem_idle > 0:
+                pool_cash = round(pool_cash + rem_idle, 2)
+                sl["capital"] = 0.0
+                sl["term_initial"] = 0.0
 
     # Risk Parity fine-tune [0.70, 1.20] + Winner Raise floor guarantee (hard cap 1.50x)
     if active_slots_ref:
@@ -289,9 +295,9 @@ def sync_pool():
             pt = sl.get("perf_tier") or "B"
             tr = float(sl.get("term_roi_pct") or 0.0)
             if pt in ("S", "A"):
-                eff = round(max(ec, min(ec * rp_clamped, 1.50)), 2)
+                eff = round(max(ec, min(ec * rp_clamped, 1.40)), 2)
             elif pt == "NEW":
-                eff = 1.00
+                eff = 0.75
             elif pt == "B" and tr >= 15.0:
                 eff = 1.00
             elif pt == "B" and tr <= 0.0:
@@ -301,6 +307,28 @@ def sync_pool():
             sl["rp_mult"] = rp_clamped
             sl["effective_mult"] = eff
 
+    total_eq = round(total_eq + pool_cash, 2)
+
+    # Flat-position profit skim: if a single active slot exceeds 25% of pool NAV while flat, harvest excess into pool_cash
+    cap_limit = round(total_eq * SINGLE_SLOT_CAP_RATIO, 2)
+    for sl in active_slots_ref:
+        cur_eq = float(sl.get("capital") or 0.0)
+        if cur_eq > cap_limit * 1.02 and sl.get("leader_code"):
+            sf = _state_file(sl["leader_code"])
+            st = read_json(sf, {})
+            if st and not (st.get("open_positions") or {}):
+                skim = round(cur_eq - cap_limit, 2)
+                if skim >= 10.0 and float(st.get("cash_balance") or 0.0) >= skim:
+                    st["cash_balance"] = round(float(st["cash_balance"]) - skim, 4)
+                    st["last_equity"] = round(cur_eq - skim, 4)
+                    st["peak_equity"] = round(min(float(st.get("peak_equity") or st["last_equity"]), st["last_equity"]), 4)
+                    st["skimmed_to_pool"] = round(float(st.get("skimmed_to_pool") or 0.0) + skim, 2)
+                    atomic_write_json(sf, st)
+                    sl["capital"] = round(cur_eq - skim, 2)
+                    pool_cash = round(pool_cash + skim, 2)
+
+    pool["pool_cash"] = round(pool_cash, 2)
+    pool["capital_model"] = "mom_central_pool_v2"
     # Clean expired cooldowns
     now_ts = int(time.time())
     cd = pool.get("cooldowns") or {}
@@ -316,7 +344,8 @@ def sync_pool():
         "total_equity": round(total_eq, 2),
         "total_pnl": tot_pnl,
         "total_roi_pct": tot_roi,
-        "idle_cash": round(idle_cash, 2),
+        "pool_cash": round(pool_cash, 2),
+        "idle_cash": round(pool_cash, 2),
         "active_slots": active_count,
         "idle_slots": SLOT_COUNT - active_count,
     }
@@ -346,9 +375,10 @@ def record_retire_in_pool(code, settled_eq, leader_name=""):
                 "pnl": pnl,
                 "retired_at": utc_now(),
             })
+            pool["pool_cash"] = round(float(pool.get("pool_cash") or 0.0) + final_eq, 2)
             sl["status"] = "IDLE"
-            sl["capital"] = final_eq
-            sl["term_initial"] = final_eq
+            sl["capital"] = 0.0
+            sl["term_initial"] = 0.0
             sl["leader_code"] = None
             sl["leader_name"] = None
             sl["assigned_at"] = None
@@ -372,13 +402,23 @@ def claim_idle_slot_for_promote(code, nick):
     idle_slots = [sl for sl in pool["slots"] if sl.get("status") == "IDLE"]
     if not idle_slots:
         return None, f"固定资金池 {SLOT_COUNT}/{SLOT_COUNT} 席位已满，请先淘汰席位释放资金"
-    # Pick the idle slot with highest remaining capital
-    idle_slots.sort(key=lambda x: -float(x.get("capital") or 0.0))
+    # Central MOM pool allocation: probation allocation = (Pool NAV / SLOT_COUNT) * 0.75, capped by real pool_cash
     sl = idle_slots[0]
-    cap = round(float(sl.get("capital") or SLOT_ORIGINAL_CAP), 2)
+    avail_cash = round(float(pool.get("pool_cash") or 0.0) + sum(float(x.get("capital") or 0.0) for x in idle_slots), 2)
+    for x in idle_slots:
+        x["capital"] = 0.0
+    active_eq = sum(float(x.get("capital") or 0.0) for x in pool["slots"] if x.get("status") == "ACTIVE")
+    pool_nav = active_eq + avail_cash
+    target_cap = round((pool_nav / SLOT_COUNT) * PROBATION_RATIO, 2)
+    cap = round(min(avail_cash, max(target_cap, min(avail_cash, 100.0))), 2)
+    if cap < 50.0:
+        return None, f"中央母池可用现金不足 ({avail_cash:.2f} U)，无法拨款开新席位"
+    pool["pool_cash"] = round(avail_cash - cap, 2)
     sl["status"] = "ACTIVE"
     sl["leader_code"] = code
     sl["leader_name"] = nick
+    sl["capital"] = cap
+    sl["original_capital"] = cap
     sl["term_initial"] = cap
     sl["assigned_at"] = utc_now()
     cd = pool.get("cooldowns") or {}
