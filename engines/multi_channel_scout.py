@@ -408,9 +408,9 @@ def scan_bitget():
 
         if mdd_30d is not None and mdd_30d > 35.0:
             continue
-        eff_roi = roi_30d if (roi_30d is not None and roi_30d > 0) else roi_all
-        if eff_roi < 15.0:
+        if roi_30d is None or roi_30d < 15.0 or aum < 5000.0:
             continue
+        eff_roi = roi_30d
         mdd_val = mdd_30d if mdd_30d is not None else 15.0
         calmar = round(eff_roi / max(mdd_val, 5.0), 2)
         passed.append({

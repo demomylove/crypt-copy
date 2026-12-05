@@ -98,22 +98,88 @@ def _all_okx_state_files():
 
 
 
-def _mom_score_100(calmar, dd_pct, copy_pnl, pub_pct):
-    """Unified 100-point MOM score for OKX & Binance:
-    Calmar(35) + LowDD(25) + CopierPnL(25) + PublicRate(15)."""
-    c_pts = min(max(float(calmar or 0.0), 0.0) / 20.0, 1.0) * 35.0
-    d_pts = max(0.0, 1.0 - min(max(float(dd_pct or 0.0), 0.0), 40.0) / 40.0) * 25.0
+def _mom_score_100(calmar, dd_pct, copy_pnl, pub_pct=100.0, aum=None, copiers=None, days=None, win_rate=None, window_days=90):
+    """v2 Unified 100-point MOM score (5-CEX normalized):
+    - Public position is a gate (no free 15pts bonus; hidden <50% penalized x0.55 & capped C)
+    - Period-adjusted Calmar (28): 30d discounted x0.65 vs 90d x1.0
+    - Drawdown control (17): floor at 3% to avoid over-rewarding 0% fake DD
+    - Copier Real PnL (25): harsh discount <$500, log ramp $500 -> $100K
+    - Market Scale (15): AUM(8) + Copiers(7, caps 1-2 copier self-trades <= 1.5pts)
+    - Longevity & Steady WinRate (15): Days(10, 180d=full) + WinRate(5, 55-88% optimal)
+    """
+    pub = float(pub_pct if pub_pct is not None else 100.0)
+    cal = max(float(calmar or 0.0), 0.0)
+    eff_cal = cal * (0.65 if (window_days or 90) <= 35 else 1.0)
+    c_pts = min(eff_cal / 12.0, 1.0) * 28.0
+
+    dd = max(float(dd_pct or 0.0), 0.0)
+    dd_eff = max(dd, 3.0)
+    d_pts = max(0.0, 1.0 - min(dd_eff, 35.0) / 35.0) * 17.0
+
     cp = float(copy_pnl or 0.0)
-    p_pts = (min(math.log10(max(cp, 1.0)) / 5.0, 1.0) * 25.0) if cp > 0 else 0.0
-    pub_pts = min(max(float(pub_pct or 0.0), 0.0), 100.0) / 100.0 * 15.0
-    sc = round(c_pts + d_pts + p_pts + pub_pts, 1)
-    if cp < 0:
+    if cp <= 0.0:
+        p_pts = 0.0
+    elif cp < 500.0:
+        p_pts = (cp / 500.0) * 4.0
+    else:
+        lo = math.log10(500.0)
+        p_pts = 4.0 + min((math.log10(cp) - lo) / (5.0 - lo), 1.0) * 21.0
+
+    # Market scale: AUM (8) + Copiers (7)
+    if aum is None:
+        aum_pts = 4.5
+    else:
+        av = max(float(aum or 0.0), 0.0)
+        if av < 5000.0:
+            aum_pts = (av / 5000.0) * 2.0
+        else:
+            lo_a = math.log10(5000.0)
+            hi_a = math.log10(200000.0)
+            aum_pts = 2.0 + min((math.log10(av) - lo_a) / (hi_a - lo_a), 1.0) * 6.0
+
+    if copiers is None:
+        cop_pts = 3.5
+    else:
+        cn = max(int(copiers or 0), 0)
+        if cn == 0:
+            cop_pts = 0.0
+        elif cn <= 2:
+            cop_pts = 1.0 if cn == 1 else 1.5
+        else:
+            cop_pts = min(math.log10(cn + 1.0) / math.log10(51.0), 1.0) * 7.0
+
+    # Longevity (10) + Steady WinRate (5)
+    d_val = float(days) if (days is not None and float(days) > 0) else float(window_days or 90)
+    day_pts = min(d_val / 180.0, 1.0) * 10.0
+
+    if win_rate is None or float(win_rate or 0) <= 0:
+        wr_pts = 3.0
+    else:
+        wr = float(win_rate)
+        if 55.0 <= wr <= 88.0:
+            wr_pts = 5.0
+        elif wr > 88.0:
+            wr_pts = 3.5 if wr > 95.0 else 4.5
+        elif wr >= 45.0:
+            wr_pts = 2.0 + (wr - 45.0) / 10.0 * 3.0
+        else:
+            wr_pts = max(0.0, wr / 45.0 * 2.0)
+
+    raw_sc = c_pts + d_pts + p_pts + aum_pts + cop_pts + day_pts + wr_pts
+    if pub < 50.0:
+        raw_sc *= 0.55
+    elif pub < 100.0:
+        raw_sc *= (0.85 + 0.15 * (pub / 100.0))
+    sc = round(max(0.0, min(raw_sc, 100.0)), 1)
+
+    cop_ok_s = (copiers is None) or (int(copiers or 0) >= 5)
+    if cp < 0.0 or pub < 50.0:
         tier = "C"
-    elif sc >= 80.0 and cp > 0:
+    elif sc >= 78.0 and cp >= 5000.0 and pub >= 80.0 and cop_ok_s:
         tier = "S"
-    elif sc >= 65.0 and cp > 0:
+    elif sc >= 62.0 and cp >= 1000.0 and pub >= 80.0:
         tier = "A"
-    elif sc >= 50.0:
+    elif sc >= 45.0 and cp >= 0.0:
         tier = "B"
     else:
         tier = "C"
@@ -303,6 +369,11 @@ def build_rotation_snapshot():
             "copy_pnl": round(float(item.get("copyPnl") or 0.0), 1),
             "pub_pct": round(float(item.get("pub_rate") or 0.0) * 100.0, 0),
             "cur": int(item.get("cur") or 0),
+            "aum": None,
+            "copiers": None,
+            "days": 90,
+            "win_rate": None,
+            "window_days": 90,
             "viable": any(str(v.get("code") or "") == c for v in (rot.get("viable_list") or [])),
         })
         if len(backups) >= 6:
@@ -329,6 +400,11 @@ def build_rotation_snapshot():
             "copy_pnl": round(cpnl, 0),
             "pub_pct": 100.0,
             "cur": int(it.get("copiers") or 0),
+            "aum": float(it.get("aum") or 0.0),
+            "copiers": int(it.get("copiers") or 0),
+            "days": 90,
+            "win_rate": float(it.get("win_rate") or 0.0) if it.get("win_rate") else None,
+            "window_days": 90,
             "viable": True,
         })
         if len(backups) >= 12:
@@ -358,6 +434,11 @@ def build_rotation_snapshot():
             "copy_pnl": round(fpnl, 0),
             "pub_pct": 100.0,
             "cur": int(it.get("cop") or 0),
+            "aum": float(it.get("aum") or 0.0),
+            "copiers": int(it.get("cop") or 0),
+            "days": int(it.get("days") or 30),
+            "win_rate": float(it.get("win_rate") or 0.0),
+            "window_days": 30,
             "viable": True,
             "mark": mk,
         })
@@ -367,7 +448,7 @@ def build_rotation_snapshot():
     # Merge Bitget verified public-position (currentList code==00000) candidates into unified CEX backup pool
     for it in ((ms.get("bitget") or {}).get("items") or []):
         uid = str(it.get("id") or "")
-        if not uid or not it.get("position_show"):
+        if not uid or not it.get("position_show") or float(it.get("aum") or 0.0) < 5000.0 or float(it.get("copier_pnl") or 0.0) < 200.0:
             continue
         c = f"BG_{uid}"
         if c in running_codes or c in seen_bk or (c in retired_set and (c not in resurrect_set or c in cooldown_codes)):
@@ -387,6 +468,11 @@ def build_rotation_snapshot():
             "copy_pnl": round(cpnl, 0),
             "pub_pct": 100.0,
             "cur": int(it.get("copiers") or 0),
+            "aum": float(it.get("aum") or 0.0),
+            "copiers": int(it.get("copiers") or 0),
+            "days": 30,
+            "win_rate": float(it.get("win_rate") or 0.0),
+            "window_days": 30,
             "viable": True,
         })
         if len(backups) >= 32:
@@ -415,13 +501,22 @@ def build_rotation_snapshot():
             "copy_pnl": round(fpnl, 0),
             "pub_pct": 100.0,
             "cur": int(it.get("cop") or 0),
+            "aum": float(it.get("aum") or 0.0),
+            "copiers": int(it.get("cop") or 0),
+            "days": int(it.get("days") or 30),
+            "win_rate": float(it.get("win_rate") or 0.0),
+            "window_days": 30,
             "viable": True,
         })
         if len(backups) >= 40:
             break
 
     for b in backups:
-        sc, tr = _mom_score_100(b.get("calmar"), b.get("dd_pct"), b.get("copy_pnl"), b.get("pub_pct"))
+        sc, tr = _mom_score_100(
+            b.get("calmar"), b.get("dd_pct"), b.get("copy_pnl"), b.get("pub_pct"),
+            aum=b.get("aum"), copiers=b.get("copiers"), days=b.get("days"),
+            win_rate=b.get("win_rate"), window_days=b.get("window_days", 90),
+        )
         b["score"] = sc
         b["tier"] = tr
     _tier_rank = {"S": 0, "A": 1, "B": 2, "C": 3}
