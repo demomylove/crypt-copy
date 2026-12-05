@@ -274,7 +274,7 @@ HTML = r"""<!DOCTYPE html>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
     <div style="font-size:12px;color:var(--muted);">
-      严筛口径：开放存入 · TVL≥50K · 存活≥30d · 管理者自投≥5%(HLP除外) · 30d回撤≤30% · 历史回撤≤45% · 按<b>历史卡玛(CAGR/历史回撤)</b>排序
+      严筛口径：开放存入 · TVL≥50K · 存活≥30d · 管理者自投≥5%(HLP除外) · 30d回撤≤30% · 历史回撤≤45% · 按<b>v2综合评分(卡玛25+夏普18+低回撤22+TVL15+存活10+30d动量10)</b>排序
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <span id="hlVaultMsg" style="font-size:11px;color:var(--muted);"></span>
@@ -292,7 +292,7 @@ HTML = r"""<!DOCTYPE html>
     </table>
   </div>
   <table>
-    <thead><tr><th>#</th><th>金库名称</th><th>TVL</th><th>存活</th><th>官方APR</th><th>历史累计</th><th>历史年化(CAGR)</th><th>历史回撤</th><th>历史卡玛</th><th>历史夏普</th><th>30d收益/回撤</th><th>管理者%</th><th>杠杆/浮盈</th><th>当前持仓</th></tr></thead>
+    <thead><tr><th>#</th><th>金库名称</th><th>TVL</th><th>存活</th><th>官方APR</th><th>历史累计</th><th>历史年化(CAGR)</th><th>历史回撤</th><th>v2评分 / 卡玛</th><th>历史夏普</th><th>30d收益/回撤</th><th>管理者%</th><th>杠杆/浮盈</th><th>当前持仓</th></tr></thead>
     <tbody id="hlVaultRows"><tr><td colspan="14" class="empty">加载中…</td></tr></tbody>
   </table>
 </div>
@@ -973,7 +973,7 @@ async function loadAll() {
       _hlVaultActiveAddrs = new Set((d.active_addresses || []).map(a => String(a).toLowerCase()));
       const backups = d.backups || [];
       const optHtml = backups.length
-        ? backups.map(b => `<option value="${b.address}">#${b.rank} ${b.name} (卡玛${b.all_calmar} / 30d ${b.m_ret_pct>=0?'+':''}${b.m_ret_pct}%)</option>`).join('')
+        ? backups.map(b => `<option value="${b.address}">#${b.rank} [${b.vault_tier||'-'} ${Number(b.vault_score||0).toFixed(0)}分] ${b.name} (卡玛${b.all_calmar} / 30d ${b.m_ret_pct>=0?'+':''}${b.m_ret_pct}%)</option>`).join('')
         : '<option value="">暂无可用替补</option>';
       tb.innerHTML = d.seats.map(s => {
         const badge = s.severity === 'pinned' ? '<span class="badge b-blue">⚓ 压舱石</span>'
@@ -1072,7 +1072,7 @@ async function loadAll() {
           <td class="${aret>=0?'up':'down'}">${pf(aret, 1, true)}</td>
           <td class="${cagr>=0?'up':'down'}"><b>${pf(cagr, 1, true)}</b></td>
           <td>${pf(v.a_dd, 1, false)}</td>
-          <td><b>${Number(v.all_calmar || 0).toFixed(2)}</b></td>
+          <td>${v.vault_tier ? `<span class="badge ${v.vault_tier==='S'?'b-long':(v.vault_tier==='A'?'b-blue':'b-short')}" style="font-size:10px;padding:1px 5px;margin-right:3px;">${v.vault_tier}</span><b>${Number(v.vault_score||0).toFixed(1)}</b> <span style="font-size:11px;color:var(--muted);">(${Number(v.all_calmar || 0).toFixed(2)})</span>` : `<b>${Number(v.all_calmar || 0).toFixed(2)}</b>`}</td>
           <td>${Number(v.a_sharpe || 0).toFixed(2)}</td>
           <td><span class="${mret>=0?'up':'down'}">${pf(mret, 1, true)}</span> / ${pf(v.m_dd, 1, false)}</td>
           <td>${pf(v.leader_frac, 0, false)}</td>
@@ -2496,8 +2496,43 @@ class Handler(BaseHTTPRequestHandler):
                     "total_sl_risk": round(sum(x["sl_risk"] for x in exp_items), 2),
                     "items": exp_items,
                 }
-                # Merge Hyperdash smart-money pool into HL backups & compute unified 100-pt S/A/B/C score
+                # Merge Hyperdash smart-money pool into HL backups & compute unified v2 100-pt S/A/B/C score
                 import math as _math
+
+                def _dex_score_100(cal30, dd30_pct, eq, roi30_pct, pnl30, all_pos, elev, opd):
+                    # 1) 30d Calmar (28 pts, 15 = full)
+                    cal_pts = min(max(float(cal30 or 0.0), 0.0) / 15.0, 1.0) * 28.0
+                    # 2) Drawdown control (20 pts, 3% floor -> 35% zero)
+                    dd_eff = max(float(dd30_pct if dd30_pct is not None else 25.0), 3.0)
+                    dd_pts = max(0.0, 1.0 - min(dd_eff, 35.0) / 35.0) * 20.0
+                    # 3) On-chain equity scale (17 pts, $20K -> $1M log ramp)
+                    eq_v = max(float(eq or 0.0), 0.0)
+                    if eq_v < 20000.0:
+                        eq_pts = (eq_v / 20000.0) * 3.0
+                    else:
+                        lo_e, hi_e = _math.log10(20000.0), _math.log10(1000000.0)
+                        eq_pts = 3.0 + min((_math.log10(eq_v) - lo_e) / (hi_e - lo_e), 1.0) * 14.0
+                    # 4) Profit consistency: 30d real PnL (8) + 30d/All-time dual positive (7)
+                    pnl_v = float(pnl30 or 0.0)
+                    pnl_pts = (min(max(_math.log10(max(pnl_v, 1000.0)) - 3.0, 0.0) / 2.7, 1.0) * 8.0) if pnl_v > 0 else 0.0
+                    r30_pts = min(max(float(roi30_pct or 0.0), 0.0) / 80.0, 1.0) * 4.0
+                    all_pts = 3.0 if all_pos is True else (1.5 if all_pos is None else 0.0)
+                    prof_pts = pnl_pts + r30_pts + all_pts
+                    # 5) Execution friendliness (20 pts: low lever 12 + low freq 8; no free constant)
+                    lev_pts = 6.0 if elev is None else max(0.0, 1.0 - min(max(float(elev), 0.0), 12.0) / 12.0) * 12.0
+                    opd_v = float(opd or 0.0)
+                    freq_pts = 8.0 if opd_v <= 12.0 else max(0.0, 1.0 - min(opd_v - 12.0, 28.0) / 28.0) * 8.0
+                    sc = round(max(0.0, min(cal_pts + dd_pts + eq_pts + prof_pts + lev_pts + freq_pts, 100.0)), 1)
+                    if sc >= 80.0 and eq_v >= 50000.0 and dd_eff <= 20.0:
+                        tr = "S"
+                    elif sc >= 65.0 and dd_eff <= 28.0:
+                        tr = "A"
+                    elif sc >= 48.0:
+                        tr = "B"
+                    else:
+                        tr = "C"
+                    return sc, tr
+
                 active_codes = {r.get("code") for r in (snap.get("active") or []) if r.get("code")}
                 ret_s = _retired_codes()
                 merged_bks = []
@@ -2510,18 +2545,18 @@ class Handler(BaseHTTPRequestHandler):
                     b2 = dict(b)
                     b2["source"] = b2.get("source") or "HL扫描"
                     roi30 = float(b2.get("roi_30d") or 0.0) * 100.0
-                    dd30 = float(b2.get("dd_30d") or 0.0) * 100.0
+                    dd30 = float(b2.get("dd_30d")) * 100.0 if b2.get("dd_30d") is not None else 25.0
                     cal = float(b2.get("calmar_30d") or 0.0)
                     eq = float(b2.get("live_equity") or 0.0)
-                    sc100 = round(
-                        min(max(cal, 0.0) / 10.0, 1.0) * 35.0
-                        + max(0.0, 1.0 - min(dd30, 35.0) / 35.0) * 25.0
-                        + min(max(roi30, 0.0) / 100.0, 1.0) * 25.0
-                        + (min(_math.log10(max(eq, 1000.0)) / 6.0, 1.0) * 15.0),
-                        1,
-                    )
+                    pnl30 = float(b2.get("pnl_30d") or 0.0)
+                    pnl_all_v = b2.get("pnl_all")
+                    all_pos = (float(pnl_all_v) > 0) if pnl_all_v is not None else None
+                    elev = b2.get("eff_leverage")
+                    opd = b2.get("orders_per_day")
+                    sc100, tr = _dex_score_100(cal, dd30, eq, roi30, pnl30, all_pos, elev, opd)
                     b2["score_100"] = sc100
-                    b2["tier"] = "S" if sc100 >= 80 else ("A" if sc100 >= 65 else ("B" if sc100 >= 50 else "C"))
+                    b2["score"] = sc100
+                    b2["tier"] = tr
                     merged_bks.append(b2)
 
                 ms_hd = read_json("/home/opc/okx-paper-copy/multi_scout.json", {})
@@ -2541,17 +2576,10 @@ class Handler(BaseHTTPRequestHandler):
                     dd30_f = it.get("dd_30d")
                     dd30_pct = float(dd30_f) * 100.0 if dd30_f is not None else 25.0
                     cal30 = float(it.get("calmar_30d") or 0.0)
-                    elev = float(it.get("eff_leverage") or 0.0)
+                    elev = it.get("eff_leverage")
                     pnl30 = float(it.get("pnl_30d") or 0.0)
-                    sc100 = round(
-                        min(max(cal30, 0.0) / 20.0, 1.0) * 35.0
-                        + max(0.0, 1.0 - min(max(dd30_pct, 0.0), 40.0) / 40.0) * 25.0
-                        + (min(_math.log10(max(eq, 1000.0)) / 6.0, 1.0) * 15.0)
-                        + ((min(_math.log10(max(pnl30, 1.0)) / 5.0, 1.0) * 10.0) if pnl30 > 0 else 0.0)
-                        + 10.0 + max(0.0, 1.0 - min(elev, 15.0) / 15.0) * 5.0,
-                        1,
-                    )
-                    tier = "S" if sc100 >= 80 else ("A" if sc100 >= 65 else ("B" if sc100 >= 50 else "C"))
+                    all_pos = (rall > 0) if it.get("roi_all") is not None else None
+                    sc100, tier = _dex_score_100(cal30, dd30_pct, eq, r30, pnl30, all_pos, elev, to30 / 30.0)
                     merged_bks.append({
                         "code": hc,
                         "address": addr,

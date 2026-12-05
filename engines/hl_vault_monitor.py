@@ -130,6 +130,58 @@ def calc_series_metrics(pnl_hist, val_hist):
     return cum_ret, max_dd, sharpe, wealth
 
 
+def calc_vault_score_100(v):
+    """v2 Unified 100-point Vault Quality Score:
+    - Age-discounted Calmar (25): discounts <90d vaults to prevent CAGR compounding distortion
+    - Historical Sharpe (18): 3.5 = full
+    - Historical Drawdown Control (22): 3% floor -> 40% zero
+    - TVL Capacity Scale (15): $50K -> $5M log ramp
+    - Longevity (10): 365d = full
+    - Recent 30d Momentum Consistency (10): rewards live positive 30d return
+    """
+    age = max(float(v.get("age_days") or 1.0), 1.0)
+    age_fac = min(age / 90.0, 1.0)
+    cal = max(float(v.get("all_calmar") or 0.0), 0.0)
+    eff_cal = cal * (0.5 + 0.5 * age_fac)
+    cal_pts = min(eff_cal / 15.0, 1.0) * 25.0
+
+    sh = max(float(v.get("a_sharpe") or 0.0), 0.0)
+    sh_pts = min(sh / 3.5, 1.0) * 18.0
+
+    dd_pct = max(float(v.get("a_dd") if v.get("a_dd") is not None else 0.45) * 100.0, 3.0)
+    dd_pts = max(0.0, 1.0 - min(dd_pct, 40.0) / 40.0) * 22.0
+
+    tvl = max(float(v.get("tvl") or 0.0), 0.0)
+    if tvl < 50000.0:
+        tvl_pts = (tvl / 50000.0) * 3.0
+    else:
+        lo_t, hi_t = math.log10(50000.0), math.log10(5000000.0)
+        tvl_pts = 3.0 + min((math.log10(tvl) - lo_t) / (hi_t - lo_t), 1.0) * 12.0
+
+    age_pts = min(age / 365.0, 1.0) * 10.0
+
+    m_ret = v.get("m_ret")
+    if m_ret is None:
+        mom_pts = 4.0
+    else:
+        mp = float(m_ret) * 100.0
+        if mp >= 0.0:
+            mom_pts = 5.0 + min(mp / 20.0, 1.0) * 5.0
+        else:
+            mom_pts = max(0.0, 4.0 + mp / 10.0 * 4.0)
+
+    sc = round(max(0.0, min(cal_pts + sh_pts + dd_pts + tvl_pts + age_pts + mom_pts, 100.0)), 1)
+    if sc >= 78.0 and tvl >= 200000.0 and dd_pct <= 25.0:
+        tr = "S"
+    elif sc >= 65.0 and dd_pct <= 32.0:
+        tr = "A"
+    elif sc >= 50.0:
+        tr = "B"
+    else:
+        tr = "C"
+    return sc, tr
+
+
 def enrich_vault(v):
     addr = v["address"]
     time.sleep(0.6)
@@ -257,9 +309,12 @@ def scan_vault_rankings():
         a_dd = v["a_dd"] if v["a_dd"] is not None else 1.0
         if m_dd > 0.30 or a_dd > 0.45:
             continue
+        sc, tr = calc_vault_score_100(v)
+        v["vault_score"] = sc
+        v["vault_tier"] = tr
         passed.append(v)
 
-    passed.sort(key=lambda x: x.get("all_calmar", -999), reverse=True)
+    passed.sort(key=lambda x: (x.get("vault_score", 0.0), x.get("all_calmar", -999)), reverse=True)
     out = {
         "updated_at": utc_now(),
         "total_scanned": len(raw),
@@ -517,6 +572,8 @@ def build_vault_rotation_snapshot():
             "tvl": float(v.get("tvl") or 0.0),
             "cagr_pct": round(float(v.get("cagr") or 0.0) * 100.0, 1),
             "all_calmar": round(float(v.get("all_calmar") or 0.0), 2),
+            "vault_score": float(v.get("vault_score") or calc_vault_score_100(v)[0]),
+            "vault_tier": v.get("vault_tier") or calc_vault_score_100(v)[1],
             "a_dd_pct": round(float(v.get("a_dd") or 0.0) * 100.0, 1),
             "m_ret_pct": round(float(v.get("m_ret") or 0.0) * 100.0, 1),
         })
