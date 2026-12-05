@@ -561,15 +561,18 @@ HTML = r"""<!DOCTYPE html>
   </section>
 
   <section class="tab-pane" data-pane="radar">
-<div class="section-title" style="margin-top:16px;" id="multi-scout-card">🔭 多渠道交易员招人雷达（Binance · Bitget · Hyperdash 聪明钱 · Bybit · Gate） <span id="scoutBadge" class="badge b-blue">加载中</span></div>
+<div class="section-title" style="margin-top:16px;" id="multi-scout-card">🔭 全渠道交易员招人雷达（OKX · Binance · Bitget · Bybit · Gate · HL 严选 · Hyperdash · HL 金库） <span id="scoutBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button class="btn scout-tab" data-tab="okx" style="padding:4px 10px;font-size:12px;">🔵 OKX 公开榜</button>
       <button class="btn scout-tab" data-tab="binance" style="padding:4px 10px;font-size:12px;border-color:#fbbf24;color:#fde68a;">🟡 Binance 90D 严选</button>
       <button class="btn scout-tab" data-tab="bitget" style="padding:4px 10px;font-size:12px;">🩵 Bitget 合约榜</button>
-      <button class="btn scout-tab" data-tab="hyperdash" style="padding:4px 10px;font-size:12px;">⚡ Hyperdash 中户聪明钱</button>
       <button class="btn scout-tab" data-tab="bybit" style="padding:4px 10px;font-size:12px;">🟠 Bybit 榜单</button>
       <button class="btn scout-tab" data-tab="gate" style="padding:4px 10px;font-size:12px;">🟩 Gate 合约榜</button>
+      <button class="btn scout-tab" data-tab="hl_strict" style="padding:4px 10px;font-size:12px;">🧬 HL 四层严选</button>
+      <button class="btn scout-tab" data-tab="hyperdash" style="padding:4px 10px;font-size:12px;">⚡ Hyperdash 中户聪明钱</button>
+      <button class="btn scout-tab" data-tab="hl_vault" style="padding:4px 10px;font-size:12px;">🏦 HL 金库榜</button>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <span id="scoutMsg" style="font-size:11px;color:var(--muted);"></span>
@@ -1707,6 +1710,53 @@ async function loadAll() {
         <td>${Number(x.days||0)}天 / ${Number(x.cop||0)}人</td>
         <td>${x.position_show?'<span class="badge b-long">公开('+(x.open_pos_cnt||0)+'仓)</span>':'<span class="badge">隐藏/空</span>'}</td>
       </tr>`).join('') : '<tr><td colspan="10" class="empty">暂无 Gate 过线数据</td></tr>';
+    } else if (tab === 'okx') {
+      const o = _scoutData.okx || {};
+      const items = o.items || [];
+      note.innerHTML = '口径：OKX 永续合约公开跟单榜（扫描 ' + (o.total_scanned || items.length) + ' 人 · 过线 ' + items.length + ' 人' + (o.updated_at ? ' · 同步于 ' + o.updated_at : '') + '）';
+      head.innerHTML = '<tr><th>#</th><th>交易员</th><th>档位 / 评分</th><th>Calmar</th><th>最大回撤</th><th>跟单者盈亏</th><th>公开率</th><th>当前持仓</th></tr>';
+      body.innerHTML = items.length ? items.map((x, i) => `<tr>
+        <td>${i+1}</td>
+        <td><a href="https://www.okx.com/copy-trading/account/${x.code}?tab=swap" target="_blank" style="color:#93c5fd;"><b>${x.nick || x.code}</b></a><div style="font-size:10px;color:var(--muted)">${x.code}</div></td>
+        <td><span class="badge ${x.tier==='S'?'b-long':(x.tier==='A'?'b-blue':'b-yellow')}">${x.tier||'B'}档</span> ${Number(x.score||0).toFixed(1)}</td>
+        <td><b>${Number(x.calmar||0).toFixed(2)}</b></td>
+        <td class="${Number(x.dd||0)*100>20?'warn':''}">${(Number(x.dd||0)*100).toFixed(1)}%</td>
+        <td class="${Number(x.copyPnl||0)>=0?'up':'down'}">${Number(x.copyPnl||0)>=0?'+':''}${fmtK(x.copyPnl||0)}</td>
+        <td>${(Number(x.pub_rate||0)*100).toFixed(0)}%</td>
+        <td>${Number(x.cur||0)} 仓</td>
+      </tr>`).join('') : '<tr><td colspan="8" class="empty">暂无 OKX 公开榜数据</td></tr>';
+    } else if (tab === 'hl_strict') {
+      const h = _scoutData.hl_strict || {};
+      const items = h.items || [];
+      note.innerHTML = '口径：Hyperliquid 官方排行榜四层严选（全网扫描 ' + (h.total_scanned || 0) + ' 地址 · 过线 ' + items.length + ' 人 · 权益 ≥ $20K · 回撤 ≤ 35% · Calmar ≥ 1.5 · 活跃 ≤ 72h' + (h.updated_at ? ' · ' + String(h.updated_at).replace('T',' ').replace('Z',' UTC') : '') + '）';
+      head.innerHTML = '<tr><th>#</th><th>链上地址 (直达Hyperdash)</th><th>综合评分</th><th>链上权益</th><th>30d ROI</th><th>30d 回撤</th><th>Calmar</th><th>杠杆 / 日均单</th><th>最近交易</th></tr>';
+      body.innerHTML = items.length ? items.map((x, i) => `<tr>
+        <td>${i+1}</td>
+        <td><a href="https://hyperdash.info/trader/${x.address}" target="_blank" style="color:#93c5fd;"><b>${x.name || x.code}</b></a><div style="font-size:10px;color:var(--muted)">${x.address}</div></td>
+        <td><b>${Number(x.score||0).toFixed(1)}</b></td>
+        <td>${fmtK(x.live_equity||0)}</td>
+        <td class="${Number(x.roi_30d||0)>=0?'up':'down'}">${Number(x.roi_30d||0)>=0?'+':''}${(Number(x.roi_30d||0)*100).toFixed(1)}%</td>
+        <td class="${Number(x.dd_30d||0)*100>20?'warn':''}">${(Number(x.dd_30d||0)*100).toFixed(1)}%</td>
+        <td><b>${Number(x.calmar_30d||0).toFixed(2)}</b></td>
+        <td>${Number(x.eff_leverage||0).toFixed(1)}x / ${Number(x.orders_per_day||0).toFixed(1)}/d</td>
+        <td>${Number(x.last_trade_h||0).toFixed(1)}h 前</td>
+      </tr>`).join('') : '<tr><td colspan="9" class="empty">暂无 HL 四层严选数据</td></tr>';
+    } else if (tab === 'hl_vault') {
+      const v = _scoutData.hl_vault || {};
+      const items = v.items || [];
+      note.innerHTML = '口径：Hyperliquid 链上公开金库精选（全网扫描 ' + (v.total_scanned || 0) + ' 金库 · 过线 ' + items.length + ' 只 · 统一 v2 100分制' + (v.updated_at ? ' · ' + String(v.updated_at).replace('T',' ').replace('Z',' UTC') : '') + '）';
+      head.innerHTML = '<tr><th>#</th><th>金库名称 (直达HL)</th><th>档位 / 评分</th><th>TVL</th><th>30d 收益</th><th>30d 回撤</th><th>历史 Calmar</th><th>管理人出资</th><th>运行天数</th></tr>';
+      body.innerHTML = items.length ? items.map((x, i) => `<tr>
+        <td>${i+1}</td>
+        <td><a href="https://app.hyperliquid.xyz/vaults/${x.address}" target="_blank" style="color:#93c5fd;"><b>${x.name}</b></a><div style="font-size:10px;color:var(--muted)">${x.address}</div></td>
+        <td><span class="badge ${x.vault_tier==='S'?'b-long':(x.vault_tier==='A'?'b-blue':'b-yellow')}">${x.vault_tier||'B'}档</span> ${Number(x.vault_score||0).toFixed(1)}</td>
+        <td>${fmtK(x.tvl||0)}</td>
+        <td class="${Number(x.m_ret||0)>=0?'up':'down'}">${Number(x.m_ret||0)>=0?'+':''}${(Number(x.m_ret||0)*100).toFixed(1)}%</td>
+        <td class="${Number(x.m_dd||0)*100>15?'warn':''}">${(Number(x.m_dd||0)*100).toFixed(1)}%</td>
+        <td><b>${Number(x.all_calmar||0).toFixed(2)}</b></td>
+        <td>${(Number(x.leader_frac||0)*100).toFixed(1)}%</td>
+        <td>${Number(x.age_days||0).toFixed(0)} 天</td>
+      </tr>`).join('') : '<tr><td colspan="9" class="empty">暂无 HL 金库过线数据</td></tr>';
     } else {
       const y = _scoutData.bybit || {};
       const items = y.items || [];
@@ -1734,12 +1784,15 @@ async function loadAll() {
       const badge = document.getElementById('scoutBadge');
       const msg = document.getElementById('scoutMsg');
       if (badge) {
+        const ok = ((d.okx||{}).items||[]).length;
         const bn = ((d.binance||{}).items||[]).length;
         const bg = ((d.bitget||{}).items||[]).length;
-        const hd = ((d.hyperdash||{}).items||[]).length;
         const by = ((d.bybit||{}).items||[]).length;
         const gt = ((d.gate||{}).items||[]).length;
-        badge.textContent = 'Binance ' + bn + ' · Bitget ' + bg + ' · Hyperdash ' + hd + ' · Bybit ' + by + ' · Gate ' + gt;
+        const hs = ((d.hl_strict||{}).items||[]).length;
+        const hd = ((d.hyperdash||{}).items||[]).length;
+        const hv = ((d.hl_vault||{}).items||[]).length;
+        badge.textContent = 'OKX ' + ok + ' · BN ' + bn + ' · BG ' + bg + ' · BY ' + by + ' · GT ' + gt + ' · HL严选 ' + hs + ' · HD ' + hd + ' · 金库 ' + hv;
       }
       if (msg && d.updated_at) msg.textContent = '更新于 ' + d.updated_at.replace('T',' ').replace('Z',' UTC');
       renderScoutTab(_scoutTab);
@@ -2884,6 +2937,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, body_s)
         if p == "/api/multi_scout":
             data = read_json("/home/opc/okx-paper-copy/multi_scout.json", {})
+            if not isinstance(data, dict):
+                data = {}
+            rot = read_json("/home/opc/okx-paper-copy/rotate_state.json", {})
+            data["okx"] = {
+                "ok": bool(rot.get("top")),
+                "updated_at": rot.get("ts") or "",
+                "total_scanned": int(rot.get("total") or 0),
+                "items": list(rot.get("top") or []),
+            }
+            hls = read_json("/home/opc/okx-paper-copy/hl_leader_scan.json", {})
+            data["hl_strict"] = {
+                "ok": hls.get("status") == "ok",
+                "updated_at": hls.get("scanned_at") or "",
+                "total_scanned": int(hls.get("leaderboard_rows") or 0),
+                "scan_id": hls.get("scan_id") or "",
+                "items": list(hls.get("passed") or []),
+            }
+            hlv = read_json("/home/opc/okx-paper-copy/hl_vault_rank.json", {})
+            data["hl_vault"] = {
+                "ok": bool(hlv.get("vaults")),
+                "updated_at": hlv.get("updated_at") or "",
+                "total_scanned": int(hlv.get("total_scanned") or 0),
+                "items": list(hlv.get("vaults") or []),
+            }
             return self._send(200, json.dumps(data, ensure_ascii=False))
         if p == "/api/hl_vaults":
             data = read_json("/home/opc/okx-paper-copy/hl_vault_rank.json", {"vaults": []})
