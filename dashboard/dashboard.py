@@ -2156,10 +2156,13 @@ async function loadAll() {
   // 带单员仓位纪律：保证金 / 自有带单本金
   function leaderLine(a) {
     const lh = a.ps._leader || {};
-    const own = Number((lh.capital || {}).ownCapital || 0);
-    const mr = lh.margin_over_own_capital;
+    const own = Number((lh.capital || {}).ownCapital || a.ps.leader_own_capital || 0);
+    const mr = (lh.margin_over_own_capital !== null && lh.margin_over_own_capital !== undefined)
+      ? lh.margin_over_own_capital
+      : a.ps.leader_margin_ratio;
     if (!own || mr === null || mr === undefined) {
-      return `<div class="kpi-sub" style="color:var(--muted)">带单员本金 未知</div>`;
+      const isBy = String(a.ps.leader_code || '').startsWith('BY_');
+      return `<div class="kpi-sub" style="color:var(--muted)">${isBy ? '定额比例跟单（Bybit 不公开自有本金）' : '带单员本金 待同步'}</div>`;
     }
     const pct = Number(mr) * 100;
     const cls = pct >= 60 ? 'down' : (pct >= 30 ? 'warn' : 'up');

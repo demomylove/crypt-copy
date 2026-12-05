@@ -154,6 +154,10 @@ def step(state):
     # Drop ignored keys once leader closes them
     ignored = {k for k in ignored if k in leader_map}
     state["ignored_baseline"] = sorted(ignored)
+    if margin_bal > 0:
+        state["leader_own_capital"] = round(margin_bal, 2)
+        _lmu = sum(lp["notional"] / max(lp["raw_lever"], 1.0) for lp in leader_map.values())
+        state["leader_margin_ratio"] = round(_lmu / margin_bal, 4)
 
     # 1. Update open positions & check stop-loss / leader close
     for k in list(open_map.keys()):
