@@ -163,7 +163,73 @@ def scan_13f_resonance():
     return fund_summaries, resonance[:25]
 
 
+def _scan_form4_openinsider(days=7, min_usd=50000.0, limit=25):
+    """Fast 7-day SEC Form 4 open-market purchase (code='P') index with official sec.gov links."""
+    vl = int(max(min_usd / 1000.0, 1))
+    u = (
+        f"http://openinsider.com/screener?s=&o=&pl=&ph=&ll=&lh=&fd={int(days)}&fdr=&td=0&tdr="
+        f"&fdlyl=&fdlyh=&daysago=&xp=1&vl={vl}&vh=&ocl=&och=&sic1=-1&sicl=100&sich=9999&grp=0"
+        f"&nfl=&nfh=&nil=&nih=&nol=&noh=&v2l=&v2h=&oc2l=&oc2h=&sortcol=0&cnt=80&page=1"
+    )
+    req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+    html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", errors="replace")
+    tb = re.search(r'<table[^>]*class="tinytable"[^>]*>(.*?)</table>', html, re.S)
+    if not tb:
+        return []
+    trs = re.findall(r"<tr[^>]*>(.*?)</tr>", tb.group(1), re.S)[1:]
+    buys, seen = [], set()
+    for r in trs:
+        tds = re.findall(r"<td[^>]*>(.*?)</td>", r, re.S)
+        if len(tds) < 13:
+            continue
+        def _clean(x):
+            x = re.sub(r"<[^>]+>", "", x)
+            return re.sub(r"\s+", " ", x.replace("&nbsp;", " ")).strip()
+        tx_date = _clean(tds[2])[:10]
+        tk_m = re.search(r">([A-Z][A-Z0-9.\-]{0,9})</a>", tds[3])
+        ticker = tk_m.group(1).upper() if tk_m else re.sub(r".*>", "", _clean(tds[3])).strip().upper()
+        issuer = _clean(tds[4])
+        insider = _clean(tds[5])
+        title = _clean(tds[6]) or "Insider"
+        ttype = _clean(tds[7])
+        if not ttype.startswith("P"):
+            continue
+        try:
+            avg_px = float(re.sub(r"[^0-9.]", "", _clean(tds[8])) or 0.0)
+            shrs = float(re.sub(r"[^0-9.]", "", _clean(tds[9])) or 0.0)
+            val = float(re.sub(r"[^0-9.]", "", _clean(tds[12])) or 0.0)
+        except Exception:
+            continue
+        if not ticker or val < min_usd or avg_px <= 0 or shrs <= 0:
+            continue
+        hrefs = re.findall(r'href="(https?://www\.sec\.gov/[^"]+)"', r)
+        sec_url = hrefs[0].replace("http://", "https://", 1) if hrefs else ""
+        key = (ticker, insider, tx_date, round(val))
+        if key in seen:
+            continue
+        seen.add(key)
+        buys.append({
+            "ticker": ticker,
+            "issuer": issuer,
+            "insider": insider,
+            "title": title,
+            "tx_date": tx_date,
+            "shares": round(shrs, 2),
+            "avg_price": round(avg_px, 2),
+            "total_usd": round(val, 2),
+            "sec_url": sec_url,
+        })
+    buys.sort(key=lambda x: x["total_usd"], reverse=True)
+    return buys[:limit]
+
+
 def scan_form4_insiders(max_entries=60, min_usd=50000.0):
+    try:
+        fast = _scan_form4_openinsider(days=7, min_usd=min_usd, limit=25)
+        if fast:
+            return fast
+    except Exception as e:
+        print(f"Form 4 7d index fallback to SEC Atom: {e}")
     url = f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&CIK=&type=4&company=&dateb=&owner=include&start=0&count={max_entries}&output=atom"
     raw = http_get(url)
     root = ET.fromstring(raw)
