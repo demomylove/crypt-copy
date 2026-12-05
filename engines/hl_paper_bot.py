@@ -311,6 +311,7 @@ def init_state(leader_cfg, cfg):
         "losses": 0,
         "open_positions": {},
         "ignored_baseline": {},
+        "ignored_baseline_qty": {},
         "stopped_coins": {},
         "halted": False,
         "halt_reason": None,
@@ -392,6 +393,7 @@ def parse_leader_positions(hl_state, mark_prices, mid_prices):
             "inst_id": coin_to_inst_id(coin),
             "side": side,
             "lever": lever,
+            "qty": abs(szi),
             "margin": margin_used,
             "notional": pos_val,
             "leader_open_px": entry_px,
@@ -507,7 +509,7 @@ def fetch_latest_leader_add_px(addr, coin, side, lookback_sec=600):
     return (tot_val / tot_sz) if tot_sz > 0 else None
 
 
-def open_position(state, state_path, trades_path, lp, target_margin, my_lever, cfg, price_ts=None):
+def open_position(state, state_path, trades_path, lp, target_margin, my_lever, cfg, price_ts=None, leader_base_qty=0.0, ref_open_px=None):
     eff_pts = price_ts if price_ts is not None else state.get("last_price_ts")
     allow, reason = can_increase_risk(state, cfg, time.time(), eff_pts)
     if not allow:
@@ -523,19 +525,22 @@ def open_position(state, state_path, trades_path, lp, target_margin, my_lever, c
         return False
     max_chase = float(cfg.get("max_entry_chase_pct", 1.5))
     max_adverse = float(cfg.get("max_entry_adverse_pct", -3.0))
+    eff_ref_px = float(ref_open_px) if (ref_open_px is not None and float(ref_open_px) > 0) else lp.get("leader_open_px")
+    ref_src = "leader_wave_add_px" if (leader_base_qty and float(leader_base_qty) > 0) else "leader_entry_px"
     cost_ok, drift_pct, cost_reason = hl_risk.check_entry_cost_drift(
-        lp["side"], lp.get("leader_open_px"), entry_px,
+        lp["side"], eff_ref_px, entry_px,
         max_chase_pct=max_chase, max_adverse_pct=max_adverse,
     )
     if not cost_ok:
-        state.setdefault("cost_skipped_coins", {})[lp["coin"]] = lp["side"]
+        if not (leader_base_qty and float(leader_base_qty) > 0):
+            state.setdefault("cost_skipped_coins", {})[lp["coin"]] = lp["side"]
         hl_risk.record_cost_reject(BASE_DIR, {
             "code": state["leader_code"],
-            "signal_type": "new_open",
+            "signal_type": "baseline_wave_open" if (leader_base_qty and float(leader_base_qty) > 0) else "new_open",
             "coin": lp["coin"],
             "side": lp["side"],
-            "ref_px": float(lp.get("leader_open_px") or 0.0),
-            "ref_source": "leader_entry_px",
+            "ref_px": float(eff_ref_px or 0.0),
+            "ref_source": ref_src,
             "exec_px": round(entry_px, 8),
             "drift_pct": drift_pct,
             "reason": cost_reason,
@@ -543,7 +548,7 @@ def open_position(state, state_path, trades_path, lp, target_margin, my_lever, c
         })
         log(
             f"[{state['leader_code']}] BLOCK OPEN {lp['coin']} (entry_cost_guard: {cost_reason}, "
-            f"leader={float(lp.get('leader_open_px') or 0):.4f}, entry={entry_px:.4f})"
+            f"leader={float(eff_ref_px or 0):.4f}, entry={entry_px:.4f})"
         )
         return False
 
@@ -593,7 +598,8 @@ def open_position(state, state_path, trades_path, lp, target_margin, my_lever, c
             "margin": round(target_margin, 4),
             "notional": round(notional, 4),
             "entry_px": round(entry_px, 8),
-            "leader_open_px": str(round(lp["leader_open_px"], 8)),
+            "leader_open_px": str(round(float(eff_ref_px or lp["leader_open_px"]), 8)),
+            "leader_base_qty": round(float(leader_base_qty or 0.0), 8),
             "open_fee": round(open_fee, 4),
             "last_px": round(lp["mid_px"], 8),
             "last_upl": 0.0,
@@ -899,6 +905,7 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
         if state.get("lifecycle_status") != "retired":
             state["lifecycle_status"] = cfg_status
         state.setdefault("ignored_baseline", {})
+        state.setdefault("ignored_baseline_qty", {})
         state.setdefault("stopped_coins", {})
         state.setdefault("halted", False)
         state.setdefault("halt_reason", None)
@@ -922,11 +929,16 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
 
     if (is_brand_new or not state.get("baseline_initialized")) and cfg.get("ignore_initial_positions", True):
         state["ignored_baseline"] = {c: lp["side"] for c, lp in l_positions.items()}
+        state["ignored_baseline_qty"] = {c: float(lp.get("qty") or 0.0) for c, lp in l_positions.items()}
         state["baseline_initialized"] = True
         if state["ignored_baseline"]:
             log(f"[{code}] New leader initialized: ignoring pre-existing positions {state['ignored_baseline']}")
     else:
         state["baseline_initialized"] = True
+        state.setdefault("ignored_baseline_qty", {})
+        for c in list((state.get("ignored_baseline") or {}).keys()):
+            if c in l_positions and c not in state["ignored_baseline_qty"]:
+                state["ignored_baseline_qty"][c] = float(l_positions[c].get("qty") or 0.0)
 
     failed_dexes = set(hl_state.get("_failed_dexes") or ())
 
@@ -940,6 +952,8 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
                 continue
             if c not in l_positions or l_positions[c]["side"] != locked_map[c]:
                 locked_map.pop(c, None)
+                if lock_key == "ignored_baseline":
+                    (state.get("ignored_baseline_qty") or {}).pop(c, None)
 
     coin_to_sid = {}
     for sid, p in list(state["open_positions"].items()):
@@ -960,6 +974,14 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
         elif l_positions[coin]["side"] != p["side"]:
             close_position(state, state_path, trades_path, sid, exec_px, cfg, reason="leader_flip")
             coin_to_sid.pop(coin, None)
+        else:
+            base_q = float(p.get("leader_base_qty") or 0.0)
+            cur_q = float(l_positions[coin].get("qty") or 0.0)
+            if base_q > 0 and cur_q <= base_q * 1.005:
+                close_position(state, state_path, trades_path, sid, exec_px, cfg, reason="leader_wave_close")
+                coin_to_sid.pop(coin, None)
+                state.setdefault("ignored_baseline", {})[coin] = l_positions[coin]["side"]
+                state.setdefault("ignored_baseline_qty", {})[coin] = cur_q
 
     # 1.5) Winner Raise / Performance Multiplier (优胜涨薪 · 严守止损/敞口硬上限)
     eq_perf = finalize_equity(state)
@@ -997,12 +1019,49 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
 
         for coin, lp in l_positions.items():
             if (
-                coin in (state.get("ignored_baseline") or {})
-                or coin in (state.get("stopped_coins") or {})
+                coin in (state.get("stopped_coins") or {})
                 or coin in (state.get("cost_skipped_coins") or {})
             ):
                 continue
-            ratio = lp["margin"] / leader_eq
+            if coin in (state.get("ignored_baseline") or {}) and coin not in coin_to_sid:
+                cur_q = float(lp.get("qty") or 0.0)
+                base_map = state.setdefault("ignored_baseline_qty", {})
+                base_q = float(base_map.get(coin) or cur_q)
+                if cur_q < base_q:
+                    base_map[coin] = cur_q
+                    continue
+                delta_q = cur_q - base_q
+                delta_ntl = delta_q * float(lp.get("mid_px") or 0.0)
+                if base_q > 0 and cur_q >= base_q * 1.03 and delta_ntl >= 500.0 and allow_risk:
+                    wave_frac = min(1.0, delta_q / cur_q) if cur_q > 0 else 0.0
+                    eff_margin = lp["margin"] * wave_frac
+                    ratio = eff_margin / leader_eq
+                    desired_margin = min(eq_now * ratio * perf_mult, eq_now * eff_single_pct)
+                    my_lever = min(lp["lever"], max_lever)
+                    cur_locked_margin = sum(x["margin"] for x in state["open_positions"].values())
+                    room = max(0.0, eq_now * eff_total_pct - cur_locked_margin)
+                    alloc = min(desired_margin, room, state["cash_balance"])
+                    if alloc >= float(cfg.get("min_margin_usd", 5.0)):
+                        ref_px = fetch_latest_leader_add_px(addr, coin, lp["side"], lookback_sec=600) or lp["mid_px"]
+                        opened = open_position(
+                            state, state_path, trades_path, lp, alloc, my_lever, cfg,
+                            price_ts=price_ts, leader_base_qty=base_q, ref_open_px=ref_px,
+                        )
+                        if opened:
+                            state["ignored_baseline"].pop(coin, None)
+                            base_map.pop(coin, None)
+                            log(f"[{code}] UNLOCK BASELINE WAVE {coin} {lp['side'].upper()} base={base_q:.6f} -> cur={cur_q:.6f} (+{delta_q:.6f}, ~{delta_ntl:.0f}U)")
+                        else:
+                            base_map[coin] = cur_q
+                continue
+            eff_leader_margin = lp["margin"]
+            if coin in coin_to_sid:
+                _p = state["open_positions"].get(coin_to_sid[coin])
+                _bq = float((_p or {}).get("leader_base_qty") or 0.0)
+                _cq = float(lp.get("qty") or 0.0)
+                if _bq > 0 and _cq > 0:
+                    eff_leader_margin = lp["margin"] * max(0.0, (_cq - _bq) / _cq)
+            ratio = eff_leader_margin / leader_eq
             desired_margin = min(eq_now * ratio * perf_mult, eq_now * eff_single_pct)
             my_lever = min(lp["lever"], max_lever)
 

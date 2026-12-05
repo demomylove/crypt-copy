@@ -12,6 +12,7 @@ Allowed actions (strict whitelist — NEVER auto-resets capital or bypasses 8% h
 import json
 import os
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import hl_ledger
@@ -40,6 +41,31 @@ def _read_json(path, default):
 
 def _write_json_atomic(path, data):
     hl_ledger.atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _check_live_72h_activity(addr, max_inactive_h=72.0):
+    """Verify candidate has real on-chain fills & at least 1 Open fill within max_inactive_h."""
+    try:
+        req = urllib.request.Request(
+            "https://api.hyperliquid.xyz/info",
+            data=json.dumps({"type": "userFills", "user": addr}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "hl-approval/1.0", "Connection": "close"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as r:
+            fills = json.loads(r.read().decode("utf-8")) or []
+    except Exception:
+        return True, ""
+    if not fills:
+        return False, "链上无任何历史成交记录，拒绝启用"
+    now_ms = int(time.time() * 1000)
+    last_h = (now_ms - int(fills[0].get("time") or 0)) / 3600000.0
+    if last_h > max_inactive_h:
+        return False, f"链上已静默 {last_h:.0f}h（超过 {max_inactive_h:.0f}h 上限），疑似躺平老仓，拒绝启用"
+    cutoff_ms = now_ms - int(max_inactive_h * 3600 * 1000)
+    opens = [x for x in fills if int(x.get("time") or 0) >= cutoff_ms and str(x.get("dir") or "").startswith("Open")]
+    if not opens:
+        return False, f"近 {max_inactive_h:.0f}h 无任何新开仓（仅平仓/减仓），拒绝启用"
+    return True, ""
 
 
 def _append_audit(base_dir, record):
@@ -233,6 +259,10 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
     dup_active = next((x for x in existing_active if str(x.get("address") or "").strip().lower() == cand_addr_l), None)
     if dup_active:
         return 400, {"ok": False, "error": f"地址 {cand['address'][:10]}.. 已在活跃席位 {dup_active.get('code')} 中，禁止重复上岗"}
+
+    act_ok, act_err = _check_live_72h_activity(cand["address"], max_inactive_h=72.0)
+    if not act_ok:
+        return 400, {"ok": False, "error": f"{code} {act_err}"}
 
     INHERIT_CAPITAL = False  # 2026-12-03 user decision: per-trader 1000 accounting, no capital inheritance
     # Inherit remaining capital + cumulative loss history from oldest unclaimed retired slot

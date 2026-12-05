@@ -71,10 +71,12 @@ def read_jsonl(path):
     return rows
 
 
-def hl_post(payload, timeout=12, retries=3):
+def hl_post(payload, timeout=12, retries=5):
     body = json.dumps(payload).encode("utf-8")
     last_err = None
     for i in range(retries):
+        if i == 0:
+            time.sleep(0.35)
         try:
             req = urllib.request.Request(
                 INFO_URL,
@@ -90,7 +92,8 @@ def hl_post(payload, timeout=12, retries=3):
         except Exception as e:
             last_err = e
             if i + 1 < retries:
-                time.sleep(2.0 if "429" in str(e) else 0.8)
+                wait = min(20.0, 2.5 * (2 ** i)) if "429" in str(e) else (1.0 * (i + 1))
+                time.sleep(wait)
     raise last_err
 
 
