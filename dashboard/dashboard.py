@@ -296,6 +296,22 @@ HTML = r"""<!DOCTYPE html>
     <tbody id="hlVaultRows"><tr><td colspan="14" class="empty">加载中…</td></tr></tbody>
   </table>
 </div>
+<div class="section-title" style="margin-top:16px;" id="us-stock-card">🇺🇸 美股 13F 大佬共振 &amp; IBKR 模拟盘（SEC 官方免费源） <span id="usStockBadge" class="badge b-blue">加载中</span></div>
+<div class="card" style="overflow-x:auto;margin-bottom:14px;">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button class="btn us-tab" data-tab="ibkr" style="padding:4px 10px;font-size:12px;border-color:#60a5fa;color:#93c5fd;">🏦 IBKR 模拟盘持仓 / 挂单</button>
+      <button class="btn us-tab" data-tab="r13f" style="padding:4px 10px;font-size:12px;">🔥 13F 顶级大佬共振池</button>
+      <button class="btn us-tab" data-tab="form4" style="padding:4px 10px;font-size:12px;">🕵️ Form 4 高管真金增持</button>
+    </div>
+    <div id="usStockMeta" style="font-size:11px;color:var(--muted);"></div>
+  </div>
+  <div id="usStockKpi" style="display:flex;flex-wrap:wrap;gap:14px;font-size:12px;margin-bottom:8px;padding:8px 10px;border:1px solid rgba(148,163,184,0.16);border-radius:8px;background:rgba(15,23,42,0.45);"></div>
+  <table id="usStockTable">
+    <thead id="usStockHead"></thead>
+    <tbody id="usStockBody"><tr><td class="empty">加载中…</td></tr></tbody>
+  </table>
+</div>
 <div class="section-title" style="margin-top:16px;" id="multi-scout-card">🔭 多渠道交易员招人雷达（Binance · Bitget · Hyperdash 聪明钱 · Bybit · Gate） <span id="scoutBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -1081,6 +1097,120 @@ async function loadAll() {
         </tr>`;
       }).join('');
     }).catch(() => {});
+  }
+  let _usStockData = null;
+  let _usStockTab = 'ibkr';
+  function renderUsStock() {
+    const d = _usStockData;
+    const badge = document.getElementById('usStockBadge');
+    const meta = document.getElementById('usStockMeta');
+    const kpi = document.getElementById('usStockKpi');
+    const th = document.getElementById('usStockHead');
+    const tb = document.getElementById('usStockBody');
+    if (!d || !tb || !th) return;
+    const ib = d.ibkr || {};
+    const rd = d.radar || {};
+    const pos = ib.positions || [];
+    const ords = ib.open_orders || [];
+    const r13f = rd.resonance_13f || [];
+    const f4 = rd.insider_buys_form4 || [];
+    if (badge) {
+      const ok = !!ib.connected;
+      badge.className = 'badge ' + (ok ? 'b-long' : 'b-short');
+      badge.textContent = ok
+        ? `IBKR ${ib.account || 'Paper'} · 净值 ${Number(ib.net_liquidation||0).toLocaleString()} ${ib.base_currency||'HKD'} · 持仓 ${pos.length} / 挂单 ${ords.length}`
+        : `IBKR 未连接 · 13F 共振 ${r13f.length} 只`;
+    }
+    if (meta) {
+      meta.textContent = `SEC 扫描: ${(rd.updated_at || '-').replace('T',' ').replace('Z',' UTC')} ｜ IBKR 同步: ${(ib.updated_at || '-').replace('T',' ').replace('Z',' UTC')}`;
+    }
+    if (kpi) {
+      const roi = Number(ib.roi_pct || 0);
+      const upnl = Number(ib.unrealized_pnl || 0);
+      kpi.innerHTML = `
+        <span>模拟盘账号: <b>${ib.account || '-'}</b></span>
+        <span>净值: <b>${Number(ib.net_liquidation||0).toLocaleString()} ${ib.base_currency||'HKD'}</b> (≈ $${Number(ib.net_liquidation_usd||0).toLocaleString()})</span>
+        <span>现金: <b>${Number(ib.total_cash||0).toLocaleString()} ${ib.base_currency||'HKD'}</b></span>
+        <span>未实现盈亏: <b class="${upnl>=0?'up':'down'}">${upnl>=0?'+':''}${upnl.toFixed(2)} ${ib.base_currency||'HKD'}</b></span>
+        <span>累计 ROI: <b class="${roi>=0?'up':'down'}">${roi>=0?'+':''}${roi.toFixed(2)}%</b></span>
+        <span>目标篮子: <b>${(ib.target_basket||[]).length} 只 (1.0x无杠杆)</b></span>`;
+    }
+    if (_usStockTab === 'ibkr') {
+      th.innerHTML = '<tr><th>代码</th><th>板块 / 来源</th><th>状态</th><th>数量</th><th>均价 / 参考价</th><th>市值 (USD)</th><th>浮盈 / ROI</th></tr>';
+      const rows = [];
+      pos.forEach(p => {
+        const u = Number(p.unrealized_pnl || 0);
+        const r = Number(p.roi_pct || 0);
+        rows.push(`<tr>
+          <td><b>${p.symbol}</b></td>
+          <td><span class="badge b-blue">${p.sleeve || '13F共振'}</span></td>
+          <td><span class="badge b-long">已持仓</span></td>
+          <td>${p.qty}</td>
+          <td>$${Number(p.avg_cost||0).toFixed(2)} / $${Number(p.mkt_price||0).toFixed(2)}</td>
+          <td>$${Number(p.mkt_value||0).toLocaleString()}</td>
+          <td class="${u>=0?'up':'down'}"><b>${u>=0?'+':''}$${u.toFixed(2)} (${r>=0?'+':''}${r.toFixed(2)}%)</b></td>
+        </tr>`);
+      });
+      const bmap = {};
+      (ib.target_basket || []).forEach(t => { bmap[t.symbol] = t; });
+      ords.forEach(o => {
+        const bt = bmap[o.symbol] || {};
+        const px = Number(bt.ref_price || 0);
+        const est = px * Number(o.qty || 0);
+        rows.push(`<tr>
+          <td><b>${o.symbol}</b></td>
+          <td><span class="badge b-blue">${bt.sleeve || '13F共振'}</span>${bt.holders ? ` <span style="font-size:11px;color:var(--muted);">${bt.holders}家共持</span>` : ''}</td>
+          <td><span class="badge b-yellow">${o.action} · ${o.status}</span></td>
+          <td>${o.qty} 股</td>
+          <td>~$${px.toFixed(2)} (${o.order_type}/${o.tif})</td>
+          <td>~$${Math.round(est).toLocaleString()}</td>
+          <td style="color:var(--muted);font-size:11px;">待美股开盘成交</td>
+        </tr>`);
+      });
+      tb.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="7" class="empty">暂无持仓或挂单</td></tr>';
+    } else if (_usStockTab === 'r13f') {
+      th.innerHTML = '<tr><th>#</th><th>公司名称</th><th>共持大佬数</th><th>新进 / 加仓</th><th>平均权重</th><th>持仓机构明细</th></tr>';
+      tb.innerHTML = r13f.length ? r13f.slice(0, 15).map((r, i) => {
+        const hs = (r.holders || []).map(h => {
+          const tag = (h.action === 'NEW' || h.action === 'ADD') ? `<b style="color:#4ade80;">${h.action}</b>` : h.action;
+          return `${(h.fund||'').split(' ')[0]}(${h.weight_pct}%/${tag})`;
+        }).join(' · ');
+        return `<tr>
+          <td>${i+1}</td>
+          <td><b>${r.issuer || '-'}</b> <span style="font-size:10px;color:var(--muted);">${r.cusip||''}</span></td>
+          <td><span class="badge b-long">${r.holder_count} 家</span></td>
+          <td>${r.new_or_add > 0 ? `<span class="badge b-blue">+${r.new_or_add} 新进/加仓</span>` : '-'}</td>
+          <td><b>${Number(r.avg_weight_pct||0).toFixed(2)}%</b></td>
+          <td style="font-size:11px;color:var(--muted);">${hs}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="6" class="empty">暂无 13F 共振数据</td></tr>';
+    } else {
+      th.innerHTML = '<tr><th>代码</th><th>公司名称</th><th>买入金额 (USD)</th><th>成交均价 / 股数</th><th>交易日期</th><th>高管 / 股东</th></tr>';
+      tb.innerHTML = f4.length ? f4.map(b => `<tr>
+        <td><b>${b.ticker}</b></td>
+        <td><a href="${b.sec_url||'#'}" target="_blank" style="color:#93c5fd;text-decoration:none;">${b.issuer||'-'}</a></td>
+        <td class="up"><b>$${Number(b.total_usd||0).toLocaleString()}</b></td>
+        <td>$${Number(b.avg_price||0).toFixed(2)} × ${Number(b.shares||0).toLocaleString()}</td>
+        <td>${b.tx_date || '-'}</td>
+        <td style="font-size:11px;color:var(--muted);">${b.insider||'-'} (${b.title||'-'})</td>
+      </tr>`).join('') : '<tr><td colspan="6" class="empty">近 2 日暂无 ≥$50K 公开市场高管买入</td></tr>';
+    }
+  }
+  function loadUsStock() {
+    fetch('/api/us_stock').then(r => r.json()).then(d => { _usStockData = d; renderUsStock(); }).catch(() => {});
+  }
+  if (!window.__usStockInit) {
+    window.__usStockInit = true;
+    document.querySelectorAll('.us-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        _usStockTab = btn.dataset.tab || 'ibkr';
+        document.querySelectorAll('.us-tab').forEach(b => { b.style.borderColor = ''; b.style.color = ''; });
+        btn.style.borderColor = '#60a5fa'; btn.style.color = '#93c5fd';
+        renderUsStock();
+      });
+    });
+    loadUsStock();
+    setInterval(loadUsStock, 120000);
   }
   if (!window.__hlVaultsInit) {
     window.__hlVaultsInit = true;
@@ -2374,6 +2504,12 @@ class Handler(BaseHTTPRequestHandler):
                 _sys.path.insert(0, "/home/opc/okx-paper-copy")
             import hl_vault_monitor
             return self._send(200, json.dumps(hl_vault_monitor.build_vault_rotation_snapshot(), ensure_ascii=False))
+        if p == "/api/us_stock":
+            data = {
+                "radar": read_json("/home/opc/us-stock-radar/us_radar.json", {}),
+                "ibkr": read_json("/home/opc/us-stock-radar/ibkr_paper_state.json", {}),
+            }
+            return self._send(200, json.dumps(data, ensure_ascii=False))
         if p == "/api/kopyon":
             q = parse_qs(urlparse(self.path).query)
             try:
