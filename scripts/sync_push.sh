@@ -27,7 +27,7 @@ done
 
 # 2) Export sanitized systemd templates (timers & core services, stripping any secret/mark values)
 rm -f "$REPO"/systemd/user/* "$REPO"/systemd/system/*
-for u in okx-multi-scout.service okx-multi-scout.timer okx-bybit-sync.service okx-bybit-sync.timer \
+for u in okx-multi-scout.service okx-multi-scout.timer okx-bybit-sync.service okx-bybit-sync.timer okx-gate-sync.service okx-gate-sync.timer \
          okx-rebalance-daily.service okx-rebalance-daily.timer okx-rebalance-weekly.service okx-rebalance-weekly.timer \
          okx-rotate-daily.service okx-rotate-daily.timer; do
   src="$HOME/.config/systemd/user/$u"

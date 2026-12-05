@@ -402,6 +402,9 @@ def pick_auto_candidates(pool):
     for _it in ((_ms_res.get("gate") or {}).get("items") or []):
         if _it.get("uid") and _it.get("position_show") and float(_it.get("calmar") or 0) >= 2.0 and float(_it.get("follower_pnl") or 0) > 0:
             resurrect_codes.add("GT_" + str(_it["uid"]))
+    for _it in ((_ms_res.get("gate") or {}).get("items") or []):
+        if _it.get("uid") and _it.get("position_show") and float(_it.get("calmar") or 0) >= 2.0 and float(_it.get("follower_pnl") or 0) > 0:
+            resurrect_codes.add("GT_" + str(_it["uid"]))
 
     seen = set()
     qualified = []
@@ -501,6 +504,34 @@ def pick_auto_candidates(pool):
                 "code": c,
                 "nick": f"[BG] {it.get('name') or uid}",
                 "exchange": "Bitget",
+                "tier": "S" if calmar >= 20 and cpnl >= 50000 else ("A" if calmar >= 5 else "B"),
+                "score": min(calmar, 100.0),
+                "calmar": calmar,
+                "dd": dd,
+                "copyPnl": cpnl,
+            })
+
+    # Merge Gate verified public-position candidates (code = GT_<uid>, AUM >= 5K, days >= 30)
+    for it in ((ms.get("gate") or {}).get("items") or []):
+        uid = str(it.get("uid") or "")
+        if not uid or not it.get("position_show"):
+            continue
+        c = f"GT_{uid}"
+        if c in seen or c in active_codes or c in cooldown_codes:
+            continue
+        if c in retired_codes and c not in resurrect_codes:
+            continue
+        seen.add(c)
+        calmar = float(it.get("calmar") or 0.0)
+        dd = float(it.get("mdd") or 100.0) / 100.0
+        cpnl = float(it.get("follower_pnl") or 0.0)
+        aum = float(it.get("aum") or 0.0)
+        days = int(it.get("days") or 0)
+        if calmar >= AUTO_MIN_CALMAR and dd <= AUTO_MAX_DD and cpnl > 0 and aum >= 5000 and days >= 30:
+            qualified.append({
+                "code": c,
+                "nick": f"[GT] {it.get('name') or uid}",
+                "exchange": "Gate",
                 "tier": "S" if calmar >= 20 and cpnl >= 50000 else ("A" if calmar >= 5 else "B"),
                 "score": min(calmar, 100.0),
                 "calmar": calmar,

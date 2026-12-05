@@ -194,7 +194,7 @@ def main():
     probe_ids = []
     for d in rows:
         try:
-            roi = float(d.get("profit_rate") or 0)
+            roi = float(d.get("profit_rate") or 0) * 100.0
             mdd = float(d.get("max_drawdown") or 9) * 100.0
             win = float(d.get("win_rate") or 0) * 100.0
             days = int(float(d.get("leading_days") or 0))
@@ -232,7 +232,7 @@ def main():
         nick = uinfo.get("nick") or uinfo.get("nickname") or "-"
         tags = [t.get("label_name") for t in ((d.get("label_info") or {}).get("text") or []) if t.get("label_name")]
         try:
-            roi = round(float(d.get("profit_rate") or 0), 2)
+            roi = round(float(d.get("profit_rate") or 0) * 100.0, 2)
             mdd = round(float(d.get("max_drawdown") or 0) * 100.0, 2)
             win = round(float(d.get("win_rate") or 0) * 100.0, 2)
             pnl = round(float(d.get("profit") or 0), 2)

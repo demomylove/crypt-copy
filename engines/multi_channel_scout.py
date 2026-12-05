@@ -466,6 +466,8 @@ def main():
         "bybit": _keep_prev_if_failed(prev, "bybit", scan_bybit()),
         "bitget": _keep_prev_if_failed(prev, "bitget", scan_bitget()),
     }
+    if isinstance(prev.get("gate"), dict) and prev["gate"].get("ok"):
+        out["gate"] = prev["gate"]
     atomic_write_json(OUT_FILE, out)
     print(
         f"[{utc_now()}] multi_scout done: binance={len(out['binance']['items'])} "

@@ -1,0 +1,9 @@
+[Unit]
+Description=Sync Gate CopyTrading Leaderboard via headless Chromium CDP
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/opc/okx-paper-copy
+ExecStart=/usr/bin/python3 /home/opc/okx-paper-copy/gate_sync.py
+TimeoutStartSec=360

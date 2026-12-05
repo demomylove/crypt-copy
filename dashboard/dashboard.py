@@ -230,7 +230,7 @@ HTML = r"""<!DOCTYPE html>
     <tbody id="hlBackupRows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
   </table>
 </div>
-<div class="section-title" style="margin-top:16px;" id="okx-rot-card">🏦 CEX 交易员轮换、替补与退役监控（OKX + Binance + Bybit + Bitget 四所联合池） <span id="okxRotBadge" class="badge b-blue">加载中</span></div>
+<div class="section-title" style="margin-top:16px;" id="okx-rot-card">🏦 CEX 交易员轮换、替补与退役监控（OKX + Binance + Bybit + Bitget + Gate 五所联合池） <span id="okxRotBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
     <div id="okxChallengerBar" style="display:none;width:100%;font-size:12px;margin-bottom:6px;padding:8px 12px;border-radius:6px;background:rgba(167,139,250,0.12);border:1px solid rgba(167,139,250,0.45);color:#e9d5ff;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"></div>
@@ -253,7 +253,7 @@ HTML = r"""<!DOCTYPE html>
     <thead><tr><th>在跑席位</th><th>体检状态</th><th>实时净值 / ROI</th><th>当前/最大回撤</th><th>持仓 / 胜负</th><th>MOM仓位(均线×风平)</th><th>带单员 copyPnl</th><th>预警明细</th><th>人工审批</th></tr></thead>
     <tbody id="okxRotRows"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
   </table>
-  <div style="font-size:12px;font-weight:600;color:var(--muted);margin:12px 0 6px;" id="okxBackupTitle">🎯 CEX 联合替补候选池（OKX + Binance + Bybit + Bitget · 按档位/Calmar 筛选）</div>
+  <div style="font-size:12px;font-weight:600;color:var(--muted);margin:12px 0 6px;" id="okxBackupTitle">🎯 CEX 联合替补候选池（OKX + Binance + Bybit + Bitget + Gate · 按档位/Calmar 筛选）</div>
   <table>
     <thead><tr><th>候选交易员</th><th>档位 / 评分</th><th>Calmar</th><th>回撤</th><th>copyPnl</th><th>公开率</th><th>当前持仓</th><th>人工审批</th></tr></thead>
     <tbody id="okxBackupRows"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
@@ -296,7 +296,7 @@ HTML = r"""<!DOCTYPE html>
     <tbody id="hlVaultRows"><tr><td colspan="14" class="empty">加载中…</td></tr></tbody>
   </table>
 </div>
-<div class="section-title" style="margin-top:16px;" id="multi-scout-card">🔭 多渠道交易员招人雷达（Binance · Bitget · Hyperdash 聪明钱 · Bybit） <span id="scoutBadge" class="badge b-blue">加载中</span></div>
+<div class="section-title" style="margin-top:16px;" id="multi-scout-card">🔭 多渠道交易员招人雷达（Binance · Bitget · Hyperdash 聪明钱 · Bybit · Gate） <span id="scoutBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -304,6 +304,7 @@ HTML = r"""<!DOCTYPE html>
       <button class="btn scout-tab" data-tab="bitget" style="padding:4px 10px;font-size:12px;">🩵 Bitget 合约榜</button>
       <button class="btn scout-tab" data-tab="hyperdash" style="padding:4px 10px;font-size:12px;">⚡ Hyperdash 中户聪明钱</button>
       <button class="btn scout-tab" data-tab="bybit" style="padding:4px 10px;font-size:12px;">🟠 Bybit 榜单</button>
+      <button class="btn scout-tab" data-tab="gate" style="padding:4px 10px;font-size:12px;">🟩 Gate 合约榜</button>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <span id="scoutMsg" style="font-size:11px;color:var(--muted);"></span>
@@ -866,7 +867,7 @@ async function loadAll() {
         const alTxt = (a.alerts || []).length ? a.alerts.join(' · ') : '<span style="color:var(--muted)">无预警</span>';
         const escN = String(a.name || a.code).replace(/'/g, '');
         return `<tr>
-          <td><span class="badge ${a.exchange==='Binance'?'b-yellow':(a.exchange==='Bybit'?'b-short':(a.exchange==='Bitget'?'b-long':'b-blue'))}">${a.exchange||'OKX'}</span> <b>${a.name}</b><div style="font-size:11px;color:var(--muted)">${a.code}</div></td>
+          <td><span class="badge ${a.exchange==='Binance'?'b-yellow':(a.exchange==='Bybit'?'b-short':((a.exchange==='Bitget'||a.exchange==='Gate')?'b-long':'b-blue'))}">${a.exchange||'OKX'}</span> <b>${a.name}</b><div style="font-size:11px;color:var(--muted)">${a.code}</div></td>
           <td>${stBadge}</td>
           <td><b>${Number(a.eq||0).toFixed(2)} U</b> <span class="${roiCls}">(${(a.roi_pct>=0?'+':'')}${Number(a.roi_pct||0).toFixed(2)}%)</span></td>
           <td>${Number(a.cur_dd_pct||0).toFixed(1)}% / ${Number(a.max_dd_pct||0).toFixed(1)}%</td>
@@ -883,7 +884,7 @@ async function loadAll() {
         const cpCls = (b.copy_pnl || 0) >= 0 ? 'up' : 'down';
         const escN = String(b.nick || b.code).replace(/'/g, '');
         return `<tr>
-          <td><span class="badge ${b.exchange==='Binance'?'b-yellow':(b.exchange==='Bybit'?'b-short':(b.exchange==='Bitget'?'b-long':'b-blue'))}">${b.exchange||'OKX'}</span> <b>${b.nick}</b>${b.viable ? ' <span class="badge b-long">推荐</span>' : ''}<div style="font-size:11px;color:var(--muted)">${b.code}</div></td>
+          <td><span class="badge ${b.exchange==='Binance'?'b-yellow':(b.exchange==='Bybit'?'b-short':((b.exchange==='Bitget'||b.exchange==='Gate')?'b-long':'b-blue'))}">${b.exchange||'OKX'}</span> <b>${b.nick}</b>${b.viable ? ' <span class="badge b-long">推荐</span>' : ''}<div style="font-size:11px;color:var(--muted)">${b.code}</div></td>
           <td><span class="badge ${tCls}">${b.tier}档</span> ${Number(b.score||0).toFixed(1)}</td>
           <td><b>${Number(b.calmar||0).toFixed(2)}</b></td>
           <td>${Number(b.dd_pct||0).toFixed(1)}%</td>
@@ -1167,6 +1168,25 @@ async function loadAll() {
         <td class="up">+${fmtK(x.pnl_all)}</td>
         <td>${Number(x.turnover_30d).toFixed(1)}x</td>
       </tr>`).join('') : '<tr><td colspan="9" class="empty">暂无过线地址</td></tr>';
+    } else if (tab === 'gate') {
+      const gt = _scoutData.gate || {};
+      const items = gt.items || [];
+      const tsTxt = gt.updated_at ? (' · 同步于 ' + String(gt.updated_at).replace('T',' ').replace('Z',' UTC')) : '';
+      const scanTxt = gt.total_scanned ? (' · 扫描 ' + gt.total_scanned + ' 人 / 严选过线 ' + (gt.passed_count != null ? gt.passed_count : items.length) + ' 人') : '';
+      note.innerHTML = (gt.note ? '<span style="color:var(--muted);">ℹ️ ' + gt.note + '</span>' : '') + tsTxt + scanTxt + ' · <a href="https://www.gate.com/copytrading" target="_blank" style="color:#6ee7b7;">打开 Gate 带单广场 ↗</a>';
+      head.innerHTML = '<tr><th>#</th><th>交易员</th><th>Calmar</th><th>30d ROI</th><th>最大回撤</th><th>胜率</th><th>跟单者盈亏</th><th>AUM</th><th>天数 / 人数</th><th>持仓状态</th></tr>';
+      body.innerHTML = items.length ? items.map((x, i) => `<tr>
+        <td>${i+1}</td>
+        <td><a href="${x.url||'https://www.gate.com/copytrading'}" target="_blank" style="color:#6ee7b7;"><b>${x.name}</b></a><div style="font-size:10px;color:var(--muted)">UID ${x.uid || '-'}</div></td>
+        <td><b>${Number(x.calmar || (x.roi_30d / Math.max(Number(x.mdd||0), 5))).toFixed(2)}</b></td>
+        <td class="up">+${Number(x.roi_30d||0).toFixed(1)}%</td>
+        <td class="${Number(x.mdd||0)>20?'warn':''}">${Number(x.mdd||0).toFixed(2)}%</td>
+        <td>${Number(x.win_rate||0).toFixed(1)}%</td>
+        <td class="${Number(x.follower_pnl||0)>=0?'up':'down'}">${Number(x.follower_pnl||0)>=0?'+':''}${fmtK(x.follower_pnl||0)}</td>
+        <td>${fmtK(x.aum||0)}</td>
+        <td>${Number(x.days||0)}天 / ${Number(x.cop||0)}人</td>
+        <td>${x.position_show?'<span class="badge b-long">公开('+(x.open_pos_cnt||0)+'仓)</span>':'<span class="badge">隐藏/空</span>'}</td>
+      </tr>`).join('') : '<tr><td colspan="10" class="empty">暂无 Gate 过线数据</td></tr>';
     } else {
       const y = _scoutData.bybit || {};
       const items = y.items || [];
@@ -1198,7 +1218,8 @@ async function loadAll() {
         const bg = ((d.bitget||{}).items||[]).length;
         const hd = ((d.hyperdash||{}).items||[]).length;
         const by = ((d.bybit||{}).items||[]).length;
-        badge.textContent = 'Binance ' + bn + ' · Bitget ' + bg + ' · Hyperdash ' + hd + ' · Bybit ' + by;
+        const gt = ((d.gate||{}).items||[]).length;
+        badge.textContent = 'Binance ' + bn + ' · Bitget ' + bg + ' · Hyperdash ' + hd + ' · Bybit ' + by + ' · Gate ' + gt;
       }
       if (msg && d.updated_at) msg.textContent = '更新于 ' + d.updated_at.replace('T',' ').replace('Z',' UTC');
       renderScoutTab(_scoutTab);
