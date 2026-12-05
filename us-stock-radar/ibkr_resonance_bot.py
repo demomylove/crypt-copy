@@ -237,6 +237,8 @@ def read_account_snapshot(ib, acct):
         })
         pos_map[sym] = qty
 
+    ib.reqAllOpenOrders()
+    ib.sleep(1.0)
     open_trades = ib.openTrades()
     orders_list = []
     pending_map = {}

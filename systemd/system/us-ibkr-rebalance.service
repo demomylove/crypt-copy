@@ -6,4 +6,4 @@ After=network-online.target docker.service
 Type=oneshot
 User=opc
 WorkingDirectory=/home/opc/us-stock-radar
-ExecStart=/home/opc/us-stock-radar/.venv/bin/python /home/opc/us-stock-radar/ibkr_resonance_bot.py --rebalance --client-id 29
+ExecStart=/opt/us-radar/venv/bin/python /home/opc/us-stock-radar/ibkr_resonance_bot.py --rebalance --client-id 29
