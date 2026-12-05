@@ -10,6 +10,7 @@ import urllib.request
 
 CONFIG_PATH = os.environ.get("OKX_CW_CONFIG", "/home/opc/okx-copywatch/config.json")
 STATE_OUT = "/home/opc/muse-workspace/okx-copywatch.json"
+MY_ACC_PATH = "/home/opc/muse-workspace/okx-my-account.json"
 EVENTS_LOG = "/home/opc/muse-workspace/okx-copywatch-events.jsonl"
 API_BASE = "https://www.okx.com/api/v5/copytrading"
 
@@ -91,6 +92,25 @@ def load_config():
         return json.load(f)
 
 
+def load_my_followed():
+    """Read actively copied OKX lead traders from okx-my-account.json."""
+    try:
+        with open(MY_ACC_PATH, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        out = []
+        for c in (d.get("copied_lead_traders") or []):
+            uc = str(c.get("uniqueCode") or "").strip()
+            if uc:
+                out.append({
+                    "name": c.get("nickName") or uc,
+                    "uniqueCode": uc,
+                    "portLink": c.get("portLink", ""),
+                })
+        return out
+    except Exception:
+        return []
+
+
 def write_state(snapshot):
     os.makedirs(os.path.dirname(STATE_OUT), exist_ok=True)
     tmp = STATE_OUT + ".tmp"
@@ -138,7 +158,16 @@ def main():
             cfg = load_config()
             interval = max(int(cfg.get("interval_sec", 20)), 10)
             webhook = (cfg.get("feishu_webhook") or "").strip()
-            direct_traders = cfg.get("traders") or []
+            only_followed = bool(cfg.get("only_alert_followed", True))
+            alert_res_feishu = bool(cfg.get("alert_resonance_feishu", False))
+            followed_live = load_my_followed()
+            if only_followed:
+                # Strictly alert ONLY actively copied OKX traders (fallback to cfg.traders only if live file unavailable)
+                direct_traders = followed_live if followed_live else (cfg.get("traders") or [])
+            else:
+                direct_traders = list(cfg.get("traders") or []) + [
+                    f for f in followed_live if f["uniqueCode"] not in {str(t["uniqueCode"]).strip() for t in (cfg.get("traders") or [])}
+                ]
             direct_codes = {str(t["uniqueCode"]).strip() for t in direct_traders}
             auto_top_n = int(cfg.get("auto_top_n", 10))
             min_res = max(int(cfg.get("resonance_min_traders", 2)), 2)
@@ -150,7 +179,7 @@ def main():
                 except Exception as te:
                     print(f"[{now_cst_str()}] fetch_top_traders err: {te}", flush=True)
 
-            # Merge direct traders + top N (deduplicated)
+            # Merge followed (direct_alert=True) + top N (direct_alert=False)
             pool = {}
             for t in direct_traders:
                 c = str(t["uniqueCode"]).strip()
@@ -299,10 +328,11 @@ def main():
                     if not prev_set or (codes_set - prev_set):
                         tag = "新共振" if not prev_set else f"共振升级 ({len(prev_set)}→{len(codes_set)}人)"
                         log_event({"t": now_cst_str(), "action": "RESONANCE", "tag": tag, "signal": sig_obj})
-                        try:
-                            send_feishu(webhook, f"🔥 OKX {tag} | {inst} {side_zh(side)} ({len(members)}人)", "purple", lines)
-                        except Exception as we:
-                            print("webhook resonance err:", we, flush=True)
+                        if alert_res_feishu:
+                            try:
+                                send_feishu(webhook, f"🔥 OKX {tag} | {inst} {side_zh(side)} ({len(members)}人)", "purple", lines)
+                            except Exception as we:
+                                print("webhook resonance err:", we, flush=True)
 
             prev_resonance = active_resonance
             write_state(snapshot)

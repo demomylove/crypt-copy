@@ -24,6 +24,88 @@ CW_EVENTS = "/home/opc/muse-workspace/okx-copywatch-events.jsonl"
 MW_EVENTS = "/home/opc/muse-workspace/okx-market-events.jsonl"
 PAPER_STATE = "/home/opc/okx-paper-copy/state.json"
 PAPER_TRADES = "/home/opc/okx-paper-copy/trades.jsonl"
+HL_MY_WALLET = os.environ.get("HL_USER_ADDRESS", "0xfb9cB0450a330e520512A3483b8408BFe41b4568")
+_HL_MY_VAULTS_CACHE = {"ts": 0.0, "data": None}
+_HL_MY_VAULTS_LOCK = threading.Lock()
+
+
+def _hl_info_post(payload, timeout=10):
+    req = urllib.request.Request(
+        "https://api.hyperliquid.xyz/info",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "okx-web-dashboard/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def fetch_hl_my_vaults(force=False):
+    now_t = time.time()
+    with _HL_MY_VAULTS_LOCK:
+        if not force and _HL_MY_VAULTS_CACHE["data"] is not None and (now_t - _HL_MY_VAULTS_CACHE["ts"]) < 30.0:
+            return _HL_MY_VAULTS_CACHE["data"]
+    user = HL_MY_WALLET
+    try:
+        equities = _hl_info_post({"type": "userVaultEquities", "user": user}, timeout=10)
+        if not isinstance(equities, list):
+            equities = []
+
+        def _fetch_one(item):
+            addr = str(item.get("vaultAddress") or "")
+            eq_fallback = float(item.get("equity") or 0.0)
+            lock_fallback = int(item.get("lockedUntilTimestamp") or 0)
+            detail = {}
+            if addr:
+                try:
+                    detail = _hl_info_post({"type": "vaultDetails", "vaultAddress": addr, "user": user}, timeout=10) or {}
+                except Exception:
+                    detail = {}
+            fs = detail.get("followerState") or {}
+            equity = float(fs.get("vaultEquity") if fs.get("vaultEquity") is not None else eq_fallback)
+            pnl = float(fs.get("pnl") or 0.0)
+            all_time_pnl = float(fs.get("allTimePnl") or 0.0)
+            apr = detail.get("apr")
+            apr_f = float(apr) if apr is not None else None
+            lock_until = int(fs.get("lockupUntil") or lock_fallback or 0)
+            entry_time = int(fs.get("vaultEntryTime") or 0)
+            days_following = int(fs.get("daysFollowing") or 0)
+            return {
+                "name": str(detail.get("name") or (addr[:6] + "..." + addr[-4:])),
+                "vaultAddress": addr,
+                "equity": equity,
+                "pnl": pnl,
+                "allTimePnl": all_time_pnl,
+                "apr": apr_f,
+                "daysFollowing": days_following,
+                "vaultEntryTime": entry_time,
+                "lockupUntil": lock_until,
+                "isClosed": bool(detail.get("isClosed", False)),
+            }
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            vaults = list(ex.map(_fetch_one, equities)) if equities else []
+        vaults.sort(key=lambda x: x["equity"], reverse=True)
+        total_eq = sum(v["equity"] for v in vaults)
+        total_pnl = sum(v["pnl"] for v in vaults)
+        total_all_pnl = sum(v["allTimePnl"] for v in vaults)
+        res = {
+            "ok": True,
+            "user": user,
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now_t)),
+            "updated_ts": int(now_t * 1000),
+            "total_equity": total_eq,
+            "total_pnl": total_pnl,
+            "total_all_time_pnl": total_all_pnl,
+            "vaults": vaults,
+        }
+        with _HL_MY_VAULTS_LOCK:
+            _HL_MY_VAULTS_CACHE["ts"] = time.time()
+            _HL_MY_VAULTS_CACHE["data"] = res
+        return res
+    except Exception as e:
+        return {"ok": False, "user": user, "error": str(e), "vaults": []}
+
 
 with open(PASS_FILE, "r", encoding="utf-8") as _f:
     PASSWORD = _f.read().strip()
@@ -409,6 +491,26 @@ HTML = r"""<!DOCTYPE html>
   </section>
 
   <section class="tab-pane" data-pane="vault">
+<div class="section-title" style="margin-top:16px;" id="hl-my-vaults-card">💰 我的 Hyperliquid 实盘金库持仓 <span id="hlMyVaultBadge" class="badge b-long">加载中</span></div>
+<div class="card" style="overflow-x:auto;margin-bottom:14px;">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;font-size:12px;">
+      <span style="color:var(--muted);">主地址 <code id="hlMyVaultUser" style="color:#cbd5e1;">0xfb9c...4568</code></span>
+      <span>总净值 <b id="hlMyVaultTotalEq" style="font-size:14px;color:#f8fafc;">--</b></span>
+      <span>当前盈亏 <b id="hlMyVaultTotalPnl" style="font-size:13px;">--</b></span>
+      <span>累计盈亏 <b id="hlMyVaultTotalAllPnl" style="font-size:13px;">--</b></span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span id="hlMyVaultMsg" style="font-size:11px;color:var(--muted);"></span>
+      <button id="hlMyVaultRefreshBtn" class="btn" style="padding:4px 10px;font-size:11px;border-color:#4ade80;color:#86efac;">🔄 刷新实盘金库</button>
+    </div>
+  </div>
+  <table>
+    <thead><tr><th>金库名称</th><th>当前净值 (USDC)</th><th>占比</th><th>当前盈亏 (PnL)</th><th>历史累计盈亏</th><th>官方 APR</th><th>持仓天数</th><th>锁定期 / 解锁时间 (UTC+8)</th></tr></thead>
+    <tbody id="hlMyVaultRows"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
+  </table>
+</div>
+
 <div class="section-title" style="margin-top:16px;" id="hl-vaults-card">🏦 Hyperliquid 金库稳健排行筛选（长周期排雷） <span id="hlVaultBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-bottom:14px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -1167,6 +1269,105 @@ async function loadAll() {
         }).catch(() => { _okxRunBtn.disabled = false; });
     });
   }
+  }
+
+  // 我的 Hyperliquid 实盘金库持仓
+  function loadHlMyVaults(force = false) {
+    const btn = document.getElementById('hlMyVaultRefreshBtn');
+    const msg = document.getElementById('hlMyVaultMsg');
+    if (force && btn) { btn.disabled = true; btn.textContent = '⏳ 刷新中…'; }
+    fetch('/api/hl_my_vaults' + (force ? '?force=1' : '')).then(r => r.json()).then(d => {
+      const tb = document.getElementById('hlMyVaultRows');
+      const badge = document.getElementById('hlMyVaultBadge');
+      const userEl = document.getElementById('hlMyVaultUser');
+      const eqEl = document.getElementById('hlMyVaultTotalEq');
+      const pnlEl = document.getElementById('hlMyVaultTotalPnl');
+      const allPnlEl = document.getElementById('hlMyVaultTotalAllPnl');
+      if (!tb || !badge) return;
+      if (!d || !d.ok) {
+        badge.className = 'badge b-short';
+        badge.textContent = '查询失败';
+        tb.innerHTML = '<tr><td colspan="8" class="empty">实盘金库查询失败: ' + ((d && d.error) || '未知错误') + '</td></tr>';
+        return;
+      }
+      const vaults = d.vaults || [];
+      const u = String(d.user || '');
+      if (userEl && u.length > 10) {
+        userEl.textContent = u.slice(0, 6) + '...' + u.slice(-4);
+        userEl.title = u;
+      }
+      const totalEq = Number(d.total_equity || 0);
+      const totalPnl = Number(d.total_pnl || 0);
+      const totalAllPnl = Number(d.total_all_time_pnl || 0);
+      const baseEq = totalEq - totalPnl;
+      const totalPnlPct = baseEq > 0 ? (totalPnl / baseEq * 100) : 0;
+      if (eqEl) eqEl.textContent = totalEq.toFixed(4) + ' USDC';
+      if (pnlEl) {
+        pnlEl.textContent = (totalPnl >= 0 ? '+' : '') + totalPnl.toFixed(4) + ' (' + (totalPnlPct >= 0 ? '+' : '') + totalPnlPct.toFixed(2) + '%)';
+        pnlEl.style.color = totalPnl >= 0 ? 'var(--green)' : 'var(--red)';
+      }
+      if (allPnlEl) {
+        allPnlEl.textContent = (totalAllPnl >= 0 ? '+' : '') + totalAllPnl.toFixed(4) + ' USDC';
+        allPnlEl.style.color = totalAllPnl >= 0 ? 'var(--green)' : 'var(--red)';
+      }
+      badge.className = 'badge b-long';
+      badge.textContent = vaults.length + ' 个实盘金库 · ' + totalEq.toFixed(2) + ' USDC';
+      if (msg && d.updated_ts) {
+        const dt = new Date(d.updated_ts + 8 * 3600 * 1000);
+        const pad = n => String(n).padStart(2, '0');
+        msg.textContent = '更新于 ' + pad(dt.getUTCHours()) + ':' + pad(dt.getUTCMinutes()) + ':' + pad(dt.getUTCSeconds()) + ' UTC+8';
+      }
+      if (!vaults.length) {
+        tb.innerHTML = '<tr><td colspan="8" class="empty">当前主地址暂无实盘金库存款</td></tr>';
+        return;
+      }
+      const nowMs = Date.now();
+      const fmtCST = ms => {
+        if (!ms) return '-';
+        const dt = new Date(ms + 8 * 3600 * 1000);
+        const pad = n => String(n).padStart(2, '0');
+        return dt.getUTCFullYear() + '-' + pad(dt.getUTCMonth() + 1) + '-' + pad(dt.getUTCDate()) + ' ' + pad(dt.getUTCHours()) + ':' + pad(dt.getUTCMinutes());
+      };
+      tb.innerHTML = vaults.map(v => {
+        const eq = Number(v.equity || 0);
+        const share = totalEq > 0 ? (eq / totalEq * 100) : 0;
+        const pnl = Number(v.pnl || 0);
+        const allPnl = Number(v.allTimePnl || 0);
+        const aprStr = v.apr != null ? ((Number(v.apr) * 100).toFixed(2) + '%') : '-';
+        const addr = String(v.vaultAddress || '');
+        const url = 'https://app.hyperliquid.xyz/vaults/' + encodeURIComponent(addr);
+        const lockMs = Number(v.lockupUntil || 0);
+        const leftMs = lockMs - nowMs;
+        let lockBadge = '<span class="badge b-long">已解锁</span>';
+        if (leftMs > 0) {
+          const leftH = Math.floor(leftMs / 3600000);
+          const leftM = Math.floor((leftMs % 3600000) / 60000);
+          lockBadge = '<span class="badge b-yellow">锁定 ' + leftH + 'h ' + leftM + 'm</span>';
+        }
+        return `<tr>
+          <td><a href="${url}" target="_blank" rel="noopener" style="color:#93c5fd;text-decoration:none;font-weight:600;">${v.name || addr}</a><div style="font-size:11px;color:var(--muted);font-family:monospace;">${addr ? addr.slice(0,6)+'...'+addr.slice(-4) : ''}</div></td>
+          <td style="font-family:monospace;font-weight:600;">${eq.toFixed(4)}</td>
+          <td style="font-family:monospace;">${share.toFixed(1)}%</td>
+          <td style="font-family:monospace;color:${pnl>=0?'var(--green)':'var(--red)'};">${pnl>=0?'+':''}${pnl.toFixed(4)}</td>
+          <td style="font-family:monospace;color:${allPnl>=0?'var(--green)':'var(--red)'};">${allPnl>=0?'+':''}${allPnl.toFixed(4)}</td>
+          <td style="font-family:monospace;">${aprStr}</td>
+          <td style="font-family:monospace;">${v.daysFollowing || 0} 天</td>
+          <td>${lockBadge} <span style="font-size:11px;color:var(--muted);font-family:monospace;">${fmtCST(lockMs)}</span></td>
+        </tr>`;
+      }).join('');
+    }).catch(() => {
+      const tb = document.getElementById('hlMyVaultRows');
+      if (tb) tb.innerHTML = '<tr><td colspan="8" class="empty">请求 /api/hl_my_vaults 失败</td></tr>';
+    }).finally(() => {
+      if (btn) { btn.disabled = false; btn.textContent = '🔄 刷新实盘金库'; }
+    });
+  }
+  if (!window.__hlMyVaultsInit) {
+    window.__hlMyVaultsInit = true;
+    const _rBtn = document.getElementById('hlMyVaultRefreshBtn');
+    if (_rBtn) _rBtn.addEventListener('click', () => loadHlMyVaults(true));
+    loadHlMyVaults(false);
+    setInterval(() => loadHlMyVaults(false), 60000);
   }
 
   // Hyperliquid 金库体检与一键换库
@@ -2687,6 +2888,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/hl_vaults":
             data = read_json("/home/opc/okx-paper-copy/hl_vault_rank.json", {"vaults": []})
             return self._send(200, json.dumps(data, ensure_ascii=False))
+        if p == "/api/hl_my_vaults":
+            q = parse_qs(urlparse(self.path).query)
+            force = (q.get("force") or ["0"])[0] in ("1", "true", "yes")
+            return self._send(200, json.dumps(fetch_hl_my_vaults(force=force), ensure_ascii=False))
         if p == "/api/hl_vault_rotation":
             import sys as _sys
             if "/home/opc/okx-paper-copy" not in _sys.path:
