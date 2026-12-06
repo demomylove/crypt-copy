@@ -1895,7 +1895,7 @@ async function loadAll() {
   }
 
   // Hyperliquid 交易员轮换与退出监控 —— 只读本地快照 + 实时净值叠加
-  (function loadHlRotation() {
+  window.__loadHlRotation = function loadHlRotation() {
     fetch('/api/hl_rotation').then(r => r.json()).then(h => {
       const badge = document.getElementById('hlRotBadge');
       const rowsEl = document.getElementById('hlRotRows');
@@ -1988,7 +1988,7 @@ async function loadAll() {
           ? `<button class="btn" style="padding:3px 8px;font-size:11px;border-color:#f87171;color:#fca5a5;" onclick="window.__openHlApprove('retire','${r.code}','${rNameEsc}','空仓退役归档，保留全部历史账本与流水')">🗑 退役</button>`
           : (r.lifecycle_status !== 'draining'
             ? `<button class="btn" style="padding:3px 8px;font-size:11px;border-color:#facc15;color:#fde047;" onclick="window.__openHlApprove('drain','${r.code}','${rNameEsc}','切换为只减仓(draining)，不再新开/加仓，持仓归零后自动退役')">⏳ 切只减仓</button>`
-            : '<span style="color:var(--muted);font-size:11px;">只减仓中</span>');
+            : `<button class="btn" style="padding:3px 8px;font-size:11px;border-color:#f87171;color:#fca5a5;" onclick="window.__openHlApprove('force_retire','${r.code}','${rNameEsc}','按最新市价强制平掉全部剩余持仓，结清现金回流中央母池并立即退役（不可撤销）')">⚡ 强平退役</button>`);
         return '<tr>'
           + '<td><b>' + (r.name || r.code) + '</b></td>'
           + '<td>' + sBadge + '</td>'
@@ -2097,6 +2097,7 @@ async function loadAll() {
           const descMap = {
             retire: '飞书跳转审批：正式退役并归档（需 0 持仓，保留历史账本）',
             drain: '飞书跳转审批：切换为只减仓(draining)，不再新开/加仓',
+            force_retire: '按最新市价强制平掉全部剩余持仓，结清现金回流中央母池并立即退役（不可撤销）',
             add_backup: '飞书跳转审批：从最新扫描过线池启用该替补（v2.5-revA）'
           };
           window.__openHlApprove(qa, qc, nm, descMap[qa] || '请确认是否执行该人工审批操作');
@@ -2107,12 +2108,13 @@ async function loadAll() {
     }).catch(e => {
       document.getElementById('hlRotRows').innerHTML = '<tr><td colspan="10" class="empty">读取失败: ' + e + '</td></tr>';
     });
-  })();
+  };
+  window.__loadHlRotation();
 
   window.__openHlApprove = function(action, code, name, hint) {
     const bar = document.getElementById('hlApproveBar');
     if (!bar) return;
-    const lblMap = {retire: '🗑 正式退役', drain: '⏳ 切只减仓', add_backup: '➕ 启用替补'};
+    const lblMap = {retire: '🗑 正式退役', drain: '⏳ 切只减仓', force_retire: '⚡ 强平并退役', add_backup: '➕ 启用替补'};
     const lbl = lblMap[action] || action;
     bar.style.display = 'block';
     bar.style.borderColor = action === 'add_backup' ? '#4ade80' : (action === 'drain' ? '#facc15' : '#f87171');
@@ -2142,7 +2144,7 @@ async function loadAll() {
         if (res.ok && j.ok) {
           msgEl.innerHTML = '<span class="up">✅ ' + (j.message || '执行成功') + '（已同步回推飞书）</span>';
           if (window.location.search) history.replaceState(null, '', window.location.pathname + '#hl-rot-card');
-          setTimeout(() => { bar.style.display = 'none'; load(); }, 1200);
+          setTimeout(() => { bar.style.display = 'none'; load(); if (window.__loadHlRotation) window.__loadHlRotation(); }, 1200);
         } else {
           msgEl.innerHTML = '<span class="down">❌ ' + (j.error || '执行失败') + '</span>';
           btn.disabled = false; btn.textContent = '✅ 确认执行';

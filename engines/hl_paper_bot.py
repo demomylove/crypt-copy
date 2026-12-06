@@ -876,6 +876,18 @@ def run_own_risk_checks(state, state_path, trades_path, mark_prices, mid_prices,
 
 def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_ts=None):
     code = leader_cfg["code"]
+    import fcntl as _fcntl
+    _lock_path = os.path.join(BASE_DIR, f".hl_lock_{code}")
+    with open(_lock_path, "a+") as _lf:
+        _fcntl.flock(_lf.fileno(), _fcntl.LOCK_EX)
+        try:
+            return _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=price_ts, now_ts=now_ts)
+        finally:
+            _fcntl.flock(_lf.fileno(), _fcntl.LOCK_UN)
+
+
+def _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_ts=None):
+    code = leader_cfg["code"]
     addr = leader_cfg["address"]
     state_path = os.path.join(BASE_DIR, f"state_{code}.json")
     trades_path = os.path.join(BASE_DIR, f"trades_{code}.jsonl")
@@ -901,9 +913,10 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
             state["inherited_pnl"] = round(float(leader_cfg.get("inherited_pnl")), 4)
         if leader_cfg.get("slot_history") and not state.get("slot_history"):
             state["slot_history"] = list(leader_cfg.get("slot_history") or [])
+        if state.get("lifecycle_status") == "retired":
+            return
         cfg_status = leader_cfg.get("status", "active")
-        if state.get("lifecycle_status") != "retired":
-            state["lifecycle_status"] = cfg_status
+        state["lifecycle_status"] = cfg_status
         state.setdefault("ignored_baseline", {})
         state.setdefault("ignored_baseline_qty", {})
         state.setdefault("stopped_coins", {})
