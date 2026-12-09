@@ -375,6 +375,32 @@ HTML = r"""<!DOCTYPE html>
 </div>
 
 
+<div class="section-title" style="margin-top:14px;" id="mom-eval-sec">🎯 实盘毕业准入 · 实盘折损 · BTC 基准对照 <span id="momEvalBadge" class="badge b-blue">加载中</span></div>
+<div class="card" style="margin-top:6px;">
+  <div id="momEvalSummary" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--border);font-size:12px;">
+    <span style="color:var(--muted)">计算毕业标准与实盘折损中…</span>
+  </div>
+  <div id="momBenchChart" style="margin:10px 0 12px 0;"></div>
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>席位</th>
+          <th>板块</th>
+          <th>模拟本任盈亏</th>
+          <th>实盘折损</th>
+          <th>折实盘净盈亏</th>
+          <th>运行 / 闭合</th>
+          <th>最大回撤</th>
+          <th>Calmar</th>
+          <th>实盘准入（30天 · 20笔 · 回撤≤8% · Calmar≥1.5）</th>
+        </tr>
+      </thead>
+      <tbody id="momEvalRows"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
 <div class="section-title" style="margin-top:14px;" id="perf-board-sec">🏆 全员绩效评比榜（CEX + DEX + 共振 + 金库横向 PK · 含优胜涨薪） <span id="perfBoardBadge" class="badge b-blue">加载中</span></div>
 <div class="card" style="overflow-x:auto;margin-top:6px;">
   <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -2119,6 +2145,96 @@ async function loadAll() {
   };
   window.__loadHlRotation();
 
+  window.__loadMomEval = function loadMomEval() {
+    fetch('/api/mom_eval').then(r => r.json()).then(d => {
+      const badge = document.getElementById('momEvalBadge');
+      const sumEl = document.getElementById('momEvalSummary');
+      const chartEl = document.getElementById('momBenchChart');
+      const rowsEl = document.getElementById('momEvalRows');
+      if (!d || !d.summary) return;
+      const sm = d.summary;
+      const cnt = sm.counts || {};
+      if (badge) {
+        badge.className = 'badge ' + ((cnt.ready || 0) > 0 ? 'b-long' : 'b-blue');
+        badge.textContent = '🟢 可实盘 ' + (cnt.ready || 0) + ' · 🟡 考核中 ' + (cnt.eval || 0) + ' · 🔴 未过线 ' + (cnt.fail || 0);
+      }
+      if (sumEl) {
+        const pCls = sm.paper_pnl >= 0 ? 'up' : 'down';
+        const lCls = sm.live_adj_pnl >= 0 ? 'up' : 'down';
+        const aCls = sm.alpha_vs_btc_pct >= 0 ? 'up' : 'down';
+        sumEl.innerHTML = `
+          <div>
+            <b>模拟总净值</b> <span class="${pCls}">${fmt(sm.paper_eq, 2)} U (${sm.paper_pnl>=0?'+':''}${fmt(sm.paper_pnl,2)} U / ${sm.paper_roi_pct>=0?'+':''}${fmt(sm.paper_roi_pct,2)}%)</span>
+            &nbsp;｜&nbsp;
+            <b>折实盘净值</b> <span class="${lCls}">${fmt(sm.live_adj_eq, 2)} U (${sm.live_adj_pnl>=0?'+':''}${fmt(sm.live_adj_pnl,2)} U / ${sm.live_adj_roi_pct>=0?'+':''}${fmt(sm.live_adj_roi_pct,2)}%)</span>
+            <span style="color:var(--muted);font-size:11px;">（已扣分成 ${fmt(sm.profit_share_usd,2)} U + 滑点缓冲 ${fmt(sm.slip_buffer_usd,2)} U）</span>
+          </div>
+          <div style="font-size:12px;">
+            <b>同期对照（${sm.bench_points || 0} 点）</b>：MOM <span class="${sm.mom_chg_pct>=0?'up':'down'}">${sm.mom_chg_pct>=0?'+':''}${fmt(sm.mom_chg_pct,2)}%</span>
+            · BTC <span class="${sm.btc_chg_pct>=0?'up':'down'}">${sm.btc_chg_pct>=0?'+':''}${fmt(sm.btc_chg_pct,2)}%</span>
+            · 相对 BTC 超额 Alpha <b class="${aCls}">${sm.alpha_vs_btc_pct>=0?'+':''}${fmt(sm.alpha_vs_btc_pct,2)}%</b>
+          </div>`;
+      }
+      if (chartEl) {
+        const ser = d.series || [];
+        if (ser.length < 2) {
+          const p0 = ser[0];
+          chartEl.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:6px 10px;background:rgba(255,255,255,0.02);border-radius:6px;">📈 BTC 基准对照曲线已启动（每 30 分钟自动采样），当前首点：'
+            + (p0 ? (p0.cst + ' · MOM=' + fmt(p0.total_eq, 2) + ' U · BTC=' + fmt(p0.btc_px, 1)) : '等待首次采样') + '，满 2 个采样点后自动绘出对比折线。</div>';
+        } else {
+          const W = 760, H = 120, padL = 42, padR = 14, padT = 10, padB = 20;
+          const vals = [];
+          ser.forEach(x => { vals.push(x.mom, x.live, x.btc); });
+          let vmin = Math.min(...vals), vmax = Math.max(...vals);
+          if (vmax - vmin < 0.2) { vmin -= 0.2; vmax += 0.2; }
+          const sx = i => padL + (i / (ser.length - 1)) * (W - padL - padR);
+          const sy = v => padT + (1 - (v - vmin) / (vmax - vmin)) * (H - padT - padB);
+          const poly = key => ser.map((x, i) => sx(i).toFixed(1) + ',' + sy(x[key]).toFixed(1)).join(' ');
+          const y100 = sy(100.0);
+          const last = ser[ser.length - 1];
+          chartEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);margin-bottom:4px;">
+            <span>归一化收益曲线（起点 = 100.0）</span>
+            <span><span style="color:#4ade80;">━━ MOM母池 (${last.mom.toFixed(2)})</span> &nbsp; <span style="color:#a78bfa;">╌╌ 折实盘 (${last.live.toFixed(2)})</span> &nbsp; <span style="color:#fb923c;">━━ BTC现货 (${last.btc.toFixed(2)})</span></span>
+          </div>
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:125px;background:rgba(255,255,255,0.015);border-radius:6px;">
+            <line x1="${padL}" y1="${y100.toFixed(1)}" x2="${W-padR}" y2="${y100.toFixed(1)}" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3,3"/>
+            <text x="4" y="${(padT+8).toFixed(1)}" fill="#94a3b8" font-size="9">${vmax.toFixed(1)}</text>
+            <text x="4" y="${(H-padB).toFixed(1)}" fill="#94a3b8" font-size="9">${vmin.toFixed(1)}</text>
+            <polyline fill="none" stroke="#fb923c" stroke-width="1.6" points="${poly('btc')}"/>
+            <polyline fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,3" points="${poly('live')}"/>
+            <polyline fill="none" stroke="#4ade80" stroke-width="2.0" points="${poly('mom')}"/>
+            <text x="${padL}" y="${H-4}" fill="#94a3b8" font-size="9">${ser[0].cst}</text>
+            <text x="${W-padR-55}" y="${H-4}" fill="#94a3b8" font-size="9">${last.cst}</text>
+          </svg>`;
+        }
+      }
+      if (rowsEl) {
+        const seats = d.seats || [];
+        rowsEl.innerHTML = seats.length ? seats.map(r => {
+          const pCls = r.term_pnl >= 0 ? 'up' : 'down';
+          const lCls = r.live_adj_pnl >= 0 ? 'up' : 'down';
+          const ddCls = r.max_dd_pct > 8 ? 'down' : (r.max_dd_pct >= 5 ? 'warn' : '');
+          const gCls = r.grad_status === 'ready' ? 'b-long' : (r.grad_status === 'fail' ? 'b-short' : 'b-yellow');
+          return `<tr>
+            <td><b>${r.name}</b></td>
+            <td><span class="badge b-blue">${r.group}</span></td>
+            <td class="${pCls}">${r.term_pnl>=0?'+':''}${fmt(r.term_pnl,2)} U (${r.term_roi_pct>=0?'+':''}${fmt(r.term_roi_pct,2)}%)</td>
+            <td style="color:var(--muted);font-size:11px;">-${fmt(r.friction,2)} U <span style="opacity:0.75;">(${r.lock_note})</span></td>
+            <td class="${lCls}"><b>${r.live_adj_pnl>=0?'+':''}${fmt(r.live_adj_pnl,2)} U</b> (${r.live_adj_roi_pct>=0?'+':''}${fmt(r.live_adj_roi_pct,2)}%)</td>
+            <td>${fmt(r.days,1)}天 / ${r.group==='HL金库'?'—':(r.n_closed+'笔')}</td>
+            <td class="${ddCls}">${fmt(r.max_dd_pct,1)}%</td>
+            <td>${fmt(r.calmar,2)}</td>
+            <td><span class="badge ${gCls}">${r.grad_label}</span> <span style="color:var(--muted);font-size:11px;">${r.grad_note}</span></td>
+          </tr>`;
+        }).join('') : '<tr><td colspan="9" class="empty">暂无活跃席位</td></tr>';
+      }
+    }).catch(e => {
+      const el = document.getElementById('momEvalRows');
+      if (el) el.innerHTML = '<tr><td colspan="9" class="empty">读取失败: ' + e + '</td></tr>';
+    });
+  };
+  window.__loadMomEval();
+
   window.__openHlApprove = function(action, code, name, hint) {
     const bar = document.getElementById('hlApproveBar');
     if (!bar) return;
@@ -3077,6 +3193,18 @@ class Handler(BaseHTTPRequestHandler):
                 "items": list(hlv.get("vaults") or []),
             }
             return self._send(200, json.dumps(data, ensure_ascii=False))
+        if p == "/api/mom_eval":
+            now_t = time.time()
+            cached = getattr(Handler, "_mom_eval_cache", None)
+            if cached and (now_t - cached[0]) < 15.0:
+                return self._send(200, cached[1])
+            import sys as _sys
+            if "/home/opc/okx-paper-copy" not in _sys.path:
+                _sys.path.insert(0, "/home/opc/okx-paper-copy")
+            import mom_eval
+            body_s = json.dumps(mom_eval.build_eval_snapshot(), ensure_ascii=False)
+            Handler._mom_eval_cache = (now_t, body_s)
+            return self._send(200, body_s)
         if p == "/api/hl_vaults":
             data = read_json("/home/opc/okx-paper-copy/hl_vault_rank.json", {"vaults": []})
             return self._send(200, json.dumps(data, ensure_ascii=False))
