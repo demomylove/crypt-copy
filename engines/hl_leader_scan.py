@@ -310,6 +310,13 @@ def inspect_trader(row, now_ms, channel="roi"):
     last_trade_h = (now_ms - t_max) / 3600000.0
     oids = set(f.get("oid") for f in fills)
     orders_per_day = len(oids) / span_days
+    cutoff_7d_ms = now_ms - 7 * 86400 * 1000
+    open_oids_7d = {
+        f.get("oid") for f in fills
+        if int(f.get("time") or 0) >= cutoff_7d_ms and str(f.get("dir") or "").startswith("Open")
+    }
+    opens_7d = len(open_oids_7d)
+    opens_per_day_7d = opens_7d / 7.0
     taker_pct = sum(1 for f in fills if f.get("crossed")) / len(fills)
     hip3_pct = sum(1 for f in fills if ":" in str(f.get("coin", ""))) / len(fills)
 
@@ -327,6 +334,7 @@ def inspect_trader(row, now_ms, channel="roi"):
     sum_w = sum(wins)
     sum_l = abs(sum(losses))
     profit_factor = (sum_w / sum_l) if sum_l > 0 else (9.9 if sum_w > 0 else 0.0)
+    med_hold_min, hold_samples = hl_criteria.median_hold_minutes(fills)
     top_coins = [c for c, _ in Counter(f.get("coin") for f in fills).most_common(4)]
 
     # Layer 4: live clearinghouseState
@@ -356,6 +364,7 @@ def inspect_trader(row, now_ms, channel="roi"):
         weekly_seg_pnls=weekly_segs,
         min_roi_30d=(0.10 if channel == "low_freq_alpha" else hl_criteria.NEW_MIN_ROI_30D),
         orders_per_day=orders_per_day,
+        median_hold_min=med_hold_min,
         last_trade_h=last_trade_h,
         hip3_pct=hip3_pct,
         n_closed=n_closed,
@@ -366,10 +375,20 @@ def inspect_trader(row, now_ms, channel="roi"):
     _a = addr.lower()
     if f"HL_{_a[2:6]}{_a[-4:]}" in RETIRED_CODES:
         reasons.append("retired_by_paper")
+    if opens_7d < 2:
+        reasons.append(f"low_opens7d={opens_7d}<2")
 
     # Composite copy-friendliness score
     maker_score = (1.0 - taker_pct) * 2.0
-    freq_score = max(0.0, 2.0 - orders_per_day / 15.0)
+    # Sweet-spot 7d new-open frequency score (rewards 0.5-6.0 new opens/day; 0 opens -> 0 pts instead of max pts)
+    if opens_per_day_7d <= 0.0:
+        freq_score = 0.0
+    elif opens_per_day_7d < 0.5:
+        freq_score = 4.0 * (opens_per_day_7d / 0.5)
+    elif opens_per_day_7d <= 6.0:
+        freq_score = 4.0
+    else:
+        freq_score = max(0.0, 4.0 - (opens_per_day_7d - 6.0) * 0.4)
     lev_score = max(0.0, 2.0 - eff_lev / 5.0)
     # Bayesian shrinkage of win rate toward 0.5 (prior strength WR_SHRINK_M pseudo-trades):
     # a 32/32 trader scores ~0.81 instead of 1.0, so tiny samples cannot crush steady large-sample traders.
@@ -390,8 +409,11 @@ def inspect_trader(row, now_ms, channel="roi"):
         "roi_30d": round(mr, 4),
         "pnl_all": round(ap, 2),
         "dd_30d": dd_30d,
+        "opens_7d": opens_7d,
         "calmar_30d": round(calmar_30d, 2),
         "orders_per_day": round(orders_per_day, 1),
+        "median_hold_min": med_hold_min,
+        "hold_samples": hold_samples,
         "last_trade_h": round(last_trade_h, 1),
         "taker_pct": round(taker_pct, 3),
         "hip3_pct": round(hip3_pct, 3),

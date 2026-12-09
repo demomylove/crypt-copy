@@ -305,6 +305,7 @@ def check_trader(addr, is_new=False, roi_30d=None, pnl_7d=None, pnl_30d=None, pn
         hip3 = sum(1 for f in fills if ":" in str(f.get("coin", ""))) / len(fills)
         closed_oids = {f.get("oid") for f in fills if float(f.get("closedPnl") or 0.0) != 0.0}
         n_closed = len(closed_oids)
+    med_hold_min, hold_samples = hl_criteria.median_hold_minutes(fills)
 
     if is_new:
         # Delegate 100% of new-candidate hard checks to shared hl_criteria.evaluate_new_candidate
@@ -319,6 +320,7 @@ def check_trader(addr, is_new=False, roi_30d=None, pnl_7d=None, pnl_30d=None, pn
             pnl_long=pnl_long,
             weekly_seg_pnls=weekly_segs,
             orders_per_day=opd,
+            median_hold_min=med_hold_min,
             last_trade_h=last_h,
             hip3_pct=hip3,
             n_closed=n_closed,
@@ -329,6 +331,7 @@ def check_trader(addr, is_new=False, roi_30d=None, pnl_7d=None, pnl_30d=None, pn
             "eq": round(eq), "coins": n_coins, "lev": round(lev, 1), "margin_ratio": round(margin_ratio, 4),
             "opd": round(opd, 1), "last_h": round(last_h, 1), "top_coin": top_coin,
             "dd_30d": dd_30d, "calmar_30d": calmar_30d,
+            "med_hold_min": med_hold_min, "hold_samples": hold_samples,
         }
 
     # Existing-member retention check (wider tolerance than new-candidate bar)
@@ -349,6 +352,7 @@ def check_trader(addr, is_new=False, roi_30d=None, pnl_7d=None, pnl_30d=None, pn
     return len(reasons) == 0, reasons, {
         "eq": round(eq), "coins": n_coins, "lev": round(lev, 1), "margin_ratio": round(margin_ratio, 4),
         "opd": round(opd, 1), "last_h": round(last_h, 1), "top_coin": top_coin,
+        "med_hold_min": med_hold_min, "hold_samples": hold_samples,
     }
 
 
