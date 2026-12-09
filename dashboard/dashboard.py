@@ -861,21 +861,29 @@ async function loadAll() {
       _cexEq += eq; _cexInit += init; _cexOrig += orig; _cexN++;
     }
   }
+  const _mp = d.mother_pools || {};
+  const _poolCashTot = Number(_mp.total_cash || 0);
+  const _poolFixedTot = Number(_mp.total_fixed || _totOrig || 19000);
+  const _cexCash = Number(_mp.cex_cash || 0);
+  const _cexFixed = Number(_mp.cex_fixed || 6000);
+  const _hlCash = Number(_mp.hl_cash || 0) + Number(_mp.vault_cash || 0);
   const _totTermPnl = _totEq - _totInit;
   const _totTermRoi = _totInit > 0 ? (_totTermPnl / _totInit * 100) : 0;
-  const _totCumPnl = _totEq - _totOrig;
-  const _totCumRoi = _totOrig > 0 ? (_totCumPnl / _totOrig * 100) : 0;
+  const _grandEq = _totEq + _poolCashTot;
+  const _totCumPnl = _grandEq - _poolFixedTot;
+  const _totCumRoi = _poolFixedTot > 0 ? (_totCumPnl / _poolFixedTot * 100) : 0;
   const _cexTermPnl = _cexEq - _cexInit;
-  const _cexTermRoi = _cexInit > 0 ? (_cexTermPnl / _cexInit * 100) : 0;
-  const _cexCumPnl = _cexEq - _cexOrig;
+  const _cexPoolEq = _cexEq + _cexCash;
+  const _cexPoolPnl = _cexPoolEq - _cexFixed;
+  const _cexPoolRoi = _cexFixed > 0 ? (_cexPoolPnl / _cexFixed * 100) : 0;
   const _hlTermPnl = _dexPnl + _resPnl + _vltPnl;
   const _hlTermRoi = _hlInit > 0 ? (_hlTermPnl / _hlInit * 100) : 0;
 
   document.getElementById('kpis').innerHTML = `
     <div class="card">
-      <div class="kpi-label">💰 模拟盘全盘总盈亏（含前任累计）</div>
+      <div class="kpi-label">💰 模拟盘全盘总盈亏（含中央池）</div>
       <div class="kpi-val ${_totCumPnl>=0?'up':'down'}">${_totCumPnl>=0?'+':''}${fmt(_totCumPnl, 2)} U <span style="font-size:14px;">(${_totCumRoi>=0?'+':''}${fmt(_totCumRoi,2)}%)</span></div>
-      <div class="kpi-sub">总本金 <b>${fmt(_totOrig, 0)} U</b> → 总权益 <b>${fmt(_totEq, 2)} U</b> · ${_pBooks.length} 席 / ${_totOpen} 仓</div>
+      <div class="kpi-sub">总本金 <b>${fmt(_poolFixedTot, 0)} U</b> → 总权益 <b>${fmt(_grandEq, 2)} U</b>（含中央现金 ${fmt(_poolCashTot, 2)} U）· ${_pBooks.length} 席 / ${_totOpen} 仓</div>
     </div>
     <div class="card">
       <div class="kpi-label">📈 现役本任总盈亏</div>
@@ -883,14 +891,14 @@ async function loadAll() {
       <div class="kpi-sub">本任本金 <b>${fmt(_totInit, 2)} U</b> · 已实现 <span class="${_totRlz>=0?'up':'down'}">${_totRlz>=0?'+':''}${fmt(_totRlz,2)}</span> · 浮盈 <span class="${_totUpl>=0?'up':'down'}">${_totUpl>=0?'+':''}${fmt(_totUpl,2)}</span> · 费 ${fmt(_totFees,2)} U</div>
     </div>
     <div class="card">
-      <div class="kpi-label">🏦 CEX 单人池（${_cexN} 席）</div>
-      <div class="kpi-val ${_cexTermPnl>=0?'up':'down'}">${_cexTermPnl>=0?'+':''}${fmt(_cexTermPnl, 2)} U <span style="font-size:14px;">(${_cexTermRoi>=0?'+':''}${fmt(_cexTermRoi,2)}%)</span></div>
-      <div class="kpi-sub">席位累计 <span class="${_cexCumPnl>=0?'up':'down'}">${_cexCumPnl>=0?'+':''}${fmt(_cexCumPnl,2)} U</span> · 权益 ${fmt(_cexEq,2)} U</div>
+      <div class="kpi-label">🏦 CEX 母池（${_cexN} 席）</div>
+      <div class="kpi-val ${_cexPoolPnl>=0?'up':'down'}">${_cexPoolPnl>=0?'+':''}${fmt(_cexPoolPnl, 2)} U <span style="font-size:14px;">(${_cexPoolRoi>=0?'+':''}${fmt(_cexPoolRoi,2)}%)</span></div>
+      <div class="kpi-sub">母池权益 <b>${fmt(_cexPoolEq, 2)} U</b>（现金池 ${fmt(_cexCash, 2)} U · 本任 <span class="${_cexTermPnl>=0?'up':'down'}">${_cexTermPnl>=0?'+':''}${fmt(_cexTermPnl,2)}</span>）</div>
     </div>
     <div class="card">
       <div class="kpi-label">⚡ DEX + 共振 + 金库（${_hlN} 席）</div>
       <div class="kpi-val ${_hlTermPnl>=0?'up':'down'}">${_hlTermPnl>=0?'+':''}${fmt(_hlTermPnl, 2)} U <span style="font-size:14px;">(${_hlTermRoi>=0?'+':''}${fmt(_hlTermRoi,2)}%)</span></div>
-      <div class="kpi-sub">DEX <span class="${_dexPnl>=0?'up':'down'}">${_dexPnl>=0?'+':''}${fmt(_dexPnl,1)}</span> · 共振 <span class="${_resPnl>=0?'up':'down'}">${_resPnl>=0?'+':''}${fmt(_resPnl,1)}</span> · 金库 <span class="${_vltPnl>=0?'up':'down'}">${_vltPnl>=0?'+':''}${fmt(_vltPnl,1)}</span></div>
+      <div class="kpi-sub">DEX <span class="${_dexPnl>=0?'up':'down'}">${_dexPnl>=0?'+':''}${fmt(_dexPnl,1)}</span> · 共振 <span class="${_resPnl>=0?'up':'down'}">${_resPnl>=0?'+':''}${fmt(_resPnl,1)}</span> · 金库 <span class="${_vltPnl>=0?'up':'down'}">${_vltPnl>=0?'+':''}${fmt(_vltPnl,1)}</span>${_hlCash>0?' · 池现金 '+fmt(_hlCash,1)+' U':''}</div>
     </div>
   `;
 
@@ -3345,6 +3353,24 @@ class Handler(BaseHTTPRequestHandler):
                     _books.append({k: v for k, v in _b.items() if k not in _drop_keys})
                 else:
                     _books.append(_b)
+            _op = read_json("/home/opc/okx-paper-copy/okx_pool.json", {}) or {}
+            _hlp = read_json("/home/opc/okx-paper-copy/hl_leaders.json", {}) or {}
+            _vp = read_json("/home/opc/okx-paper-copy/hl_vault_config.json", {}) or {}
+            _cex_cash = round(float(_op.get("pool_cash") or 0.0), 2)
+            _hl_cash = round(float(_hlp.get("pool_cash") or 0.0), 2)
+            _vlt_cash = round(float(_vp.get("pool_cash") or 0.0), 2)
+            _cex_fixed = float(_op.get("total_fixed_capital") or 6000.0)
+            _hl_fixed = float(_hlp.get("total_fixed_capital") or 6000.0)
+            _vlt_fixed = float(_vp.get("total_fixed_capital") or 6000.0)
+            _res_fixed = 1000.0
+            _mother_pools = {
+                "cex_fixed": _cex_fixed, "cex_cash": _cex_cash,
+                "hl_fixed": _hl_fixed, "hl_cash": _hl_cash,
+                "vault_fixed": _vlt_fixed, "vault_cash": _vlt_cash,
+                "res_fixed": _res_fixed,
+                "total_fixed": round(_cex_fixed + _hl_fixed + _vlt_fixed + _res_fixed, 2),
+                "total_cash": round(_cex_cash + _hl_cash + _vlt_cash, 2),
+            }
             payload = {
                 "copywatch": _cw_slim,
                 "market": dict(read_json(MARKET_JSON, {}) or {}, markets=market_rows()),
@@ -3355,6 +3381,7 @@ class Handler(BaseHTTPRequestHandler):
                 "paper_trades": read_tail_jsonl(PAPER_TRADES, 30),
                 "paper_books": _books,
                 "paper_positions": _chart_positions(),
+                "mother_pools": _mother_pools,
             }
             return self._send(200, json.dumps(payload, ensure_ascii=False))
         return self._send(404, '{"error":"not found"}')

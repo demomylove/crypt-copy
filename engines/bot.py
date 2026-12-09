@@ -18,8 +18,8 @@ MAX_GROSS_EXPOSURE = float(os.environ.get("MAX_GROSS_EXPOSURE", "3.0"))
 # 模拟真实交易所的强平：保证金率（浮亏/保证金 的反向）触顶即砍仓
 LIQ_LOSS_RATIO = float(os.environ.get("LIQ_LOSS_RATIO", "0.90"))
 STOP_LOSS_RATIO = float(os.environ.get("STOP_LOSS_RATIO", "0.20"))   # 浮亏达保证金 20% -> 主动止损平仓
-MAX_LEVER = float(os.environ.get("MAX_LEVER", "0"))   # 杠杆上限，0=不限；超出直接拒绝开仓
-STOP_LOSS_PRICE_PCT = float(os.environ.get("STOP_LOSS_PRICE_PCT", "0"))   # 币价反向百分比止损，0=关闭
+MAX_LEVER = float(os.environ.get("MAX_LEVER", "20"))   # 杠杆上限（默认 20，2026-12-10 由 0=不限收紧）；超出直接拒绝开仓
+STOP_LOSS_PRICE_PCT = float(os.environ.get("STOP_LOSS_PRICE_PCT", "0.05"))   # 币价反向百分比止损（默认 5%，2026-12-10 起为主口径；0=关闭；hidden 仓豁免）
 _stop_price_cache = {}
 LIQ_FEE_RATE = float(os.environ.get("LIQ_FEE_RATE", "0.00125"))    # 强平罚息（真实约 0.125% 名义）
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "30"))
@@ -59,6 +59,96 @@ def missed_write(rec):
 _MISSED_SEEN = {}
 
 SLIPPAGE_RATE = 0.0005
+
+# === Funding fee model (added 2026-12-10) ===
+# Settles REAL historical funding rates at each 8h boundary (00/08/16 UTC).
+# Booked as a realized cash flow at settlement time (how exchanges book it):
+# cash_balance and total_realized_pnl move immediately, the cumulative amount
+# is kept in pos["funding_paid"], and a FUNDING record goes to the trades log.
+# If a historical rate cannot be fetched, last_funding_ts is NOT advanced and
+# a throttled warning is logged -- funding is never estimated.
+FUNDING_INTERVAL_MS = 8 * 3600 * 1000
+_FUNDING_WARN_AT = {}
+
+
+def _funding_warn(msg):
+    _now = int(time.time() * 1000)
+    if _now - _FUNDING_WARN_AT.get(msg, 0) >= 600000:
+        _FUNDING_WARN_AT[msg] = _now
+        print("[%s] funding warn: %s" % (now_iso(), msg), flush=True)
+
+
+def _funding_rates(inst_id, start_ms, end_ms):
+    """Return {funding_ts_ms: rate} from OKX funding-rate-history, or None."""
+    try:
+        d = fetch_json("https://www.okx.com/api/v5/public/funding-rate-history?instId=%s&limit=100" % inst_id, timeout=10)
+        if d.get("code") != "0":
+            return None
+        out = {}
+        for it in d.get("data") or []:
+            try:
+                ts = int(it.get("fundingTime") or 0)
+                rv = it.get("realizedRate")
+                if rv in (None, ""):
+                    rv = it.get("fundingRate")
+                if ts:
+                    out[ts] = float(rv)
+            except Exception:
+                continue
+        return out if out else None
+    except Exception:
+        return None
+
+
+def _settle_funding(state):
+    now_ms = int(time.time() * 1000)
+    cache = {}
+    for _k, _pos in list(state.get("open_positions", {}).items()):
+        if _pos.get("hidden"):
+            continue
+        if "last_funding_ts" not in _pos:
+            _pos["last_funding_ts"] = now_ms
+            _pos.setdefault("funding_paid", 0.0)
+            continue
+        _last = int(_pos.get("last_funding_ts") or now_ms)
+        _b = (_last // FUNDING_INTERVAL_MS + 1) * FUNDING_INTERVAL_MS
+        if _b > now_ms:
+            continue
+        _sym = _pos.get("inst_id")
+        if not _sym:
+            continue
+        if _sym not in cache:
+            cache[_sym] = _funding_rates(_sym, _last, now_ms)
+        _rates = cache[_sym]
+        if not _rates:
+            _funding_warn("no funding rates for %s; settlement deferred" % _sym)
+            continue
+        _norm = {}
+        for _ts, _r in _rates.items():
+            _bb = (int(_ts) // FUNDING_INTERVAL_MS) * FUNDING_INTERVAL_MS
+            _norm[_bb if int(_ts) - _bb <= 300000 else int(_ts)] = _r
+        while _b <= now_ms:
+            _rate = _norm.get(_b)
+            if _rate is None:
+                _funding_warn("missing funding rate %s @ %d; settlement deferred" % (_sym, _b))
+                break
+            _notional = float(_pos.get("notional") or 0.0)
+            _cost = _notional * _rate if _pos.get("side") == "long" else -_notional * _rate
+            _pos["funding_paid"] = round(float(_pos.get("funding_paid") or 0.0) + _cost, 6)
+            _pos["last_funding_ts"] = _b
+            state["cash_balance"] = round(float(state["cash_balance"]) - _cost, 4)
+            state["total_realized_pnl"] = round(float(state.get("total_realized_pnl") or 0.0) - _cost, 4)
+            state["total_funding"] = round(float(state.get("total_funding") or 0.0) + _cost, 6)
+            append_trade({
+                "event": "FUNDING", "ts": now_iso(), "sub_id": _k, "subPosId": _k,
+                "inst_id": _pos.get("inst_id"), "side": _pos.get("side"),
+                "rate": _rate, "amount": round(_cost, 6),
+                "notional": round(_notional, 4), "funding_ts": _b,
+            })
+            print("[%s] FUNDING %s %s rate=%.6f cost=%+.4fU" % (
+                now_iso(), _pos.get("inst_id"), _pos.get("side"), _rate, _cost), flush=True)
+            _b += FUNDING_INTERVAL_MS
+
 
 BASE_DIR = "/home/opc/okx-paper-copy"
 # 多交易员并行：LEADER_CODE 为主账本时沿用原名，其余按代码分文件（2026-11-30）
@@ -151,6 +241,24 @@ def get_mark_price(inst_id):
     return float(arr[0]["last"])
 
 
+OBSERVATION_DAYS = 7
+OBSERVATION_MULT = 0.5
+
+
+def _obs_until_iso():
+    return datetime.fromtimestamp(time.time() + OBSERVATION_DAYS * 86400, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _observation_factor(state):
+    # Books created after 2026-12-10 run their first OBSERVATION_DAYS at
+    # OBSERVATION_MULT sizing, then automatically return to full size.
+    # Pre-existing states carry no observation_until: never throttled
+    # retroactively. The deadline lives in state, so it is visible on the panel.
+    ou = state.get("observation_until")
+    if ou and now_iso() < ou:
+        return OBSERVATION_MULT
+    return 1.0
+
 def load_state():
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r") as f:
@@ -161,6 +269,7 @@ def load_state():
         "leader_code": LEADER_CODE,
         "leader_name": LEADER_NAME,
         "started_at": now_iso(),
+        "observation_until": _obs_until_iso(),
         "initial_capital": INITIAL_CAPITAL,
         "cash_balance": INITIAL_CAPITAL,
         "peak_equity": INITIAL_CAPITAL,
@@ -266,6 +375,8 @@ def step(state):
         _pos = open_map.get(sub_id)
         if not _pos or _pos.get("margin", 0) <= 0:
             continue
+        if _pos.get("leader_mgn_mode") == "cross":
+            continue  # cross-margin leader: no per-position liquidation; equity breaker governs (2026-12-10)
         _loss = -float(_pos.get("last_upl") or 0.0)
         if _loss < _pos["margin"] * LIQ_LOSS_RATIO:
             continue
@@ -303,6 +414,9 @@ def step(state):
                 "⏱ %s" % now_cst_str(),
             ],
         )
+
+    # 0. Funding settlement (real historical rates only; never estimated)
+    _settle_funding(state)
 
     # 0.5 主动止损：浮亏达保证金的 STOP_LOSS_RATIO -> 主动平掉（仍在带单员持仓中也平）
     for sub_id in list(open_map.keys()):
@@ -347,6 +461,8 @@ def step(state):
                         "**入场/现价**：`%s` → `%s`" % (_ent, round(_cur, 8)),
                         "**净盈亏**：`%+.2f U`" % _net0])
                     continue
+        if _pos.get("leader_mgn_mode") == "cross":
+            continue  # cross-margin leader: margin-ratio stop n/a; price stop above + equity breaker govern (2026-12-10)
         _loss = -float(_pos.get("last_upl") or 0.0)
         if _loss < _pos["margin"] * STOP_LOSS_RATIO:
             continue
@@ -486,8 +602,8 @@ def step(state):
     leader_invest = None
     _closed_ids = {c.get("subPosId") or c.get("sub_id") for c in (state.get("closed") or [])}
     # 按保证金从大到小开仓：敞口额度优先给带单员的大仓，避免字典顺序抢走额度
-    for sub_id, lp in sorted(leader_map.items(),
-                             key=lambda kv: -float(kv[1].get("margin") or 0)):
+    for sub_id, lp in ([] if state.get("halted") else sorted(leader_map.items(),
+                             key=lambda kv: -float(kv[1].get("margin") or 0))):
         if sub_id not in open_map and sub_id not in _closed_ids and sub_id not in _ignored_base:
             if leader_invest is None:
                 leader_invest = get_leader_invest()
@@ -552,6 +668,9 @@ def step(state):
             _mom_m = _mom_size_mult(LEADER_CODE)
             if _mom_m != 1.0:
                 my_margin = my_margin * _mom_m
+            _obs_f = _observation_factor(state)
+            if _obs_f != 1.0:
+                my_margin = my_margin * _obs_f
             # === 敞口上限：先算已有总名义，再限制新单名义，防止高杠杆多仓叠加爆仓 ===
             cur_notional = sum(p["margin"] * float(p.get("lever") or 1) for p in open_map.values())
             max_notional = cur_eq * MAX_GROSS_EXPOSURE
@@ -567,6 +686,7 @@ def step(state):
                 continue
 
             if hidden:
+                _mgn_mode = None
                 mkt_px = 0.0
                 # display/ledger only: book leader cost (unmask openAvgPx); PnL still via uplRatio baseline
                 entry_px = float(lp.get("openAvgPx") or 0)
@@ -576,6 +696,7 @@ def step(state):
                 mkt_px = get_mark_price(inst_id)
                 entry_px = mkt_px * (1 + SLIPPAGE_RATE) if side == "long" else mkt_px * (1 - SLIPPAGE_RATE)
                 init_upl = 0.0
+                _mgn_mode = lp.get("mgnMode")
 
             my_notional = my_margin * lever
             if not (inst_id or "").strip():
@@ -600,6 +721,7 @@ def step(state):
                 "notional": round(my_notional, 4),
                 "entry_px": round(entry_px, 6),
                 "leader_open_px": lp.get("openAvgPx"),
+                "leader_mgn_mode": _mgn_mode,
                 "open_fee": round(open_fee, 4),
                 "last_px": mkt_px,
                 "last_upl": round(init_upl, 4),
@@ -664,6 +786,20 @@ def step(state):
             state["max_drawdown_pct"] = round(dd_pct, 2)
     state["last_poll_at"] = now_iso()
     state["last_error"] = None
+    try:
+        import cex_circuit_breaker as _ccb
+        _ccb.check_and_enforce(
+            state,
+            exchange_tag="OKX模拟",
+            leader_code=LEADER_CODE,
+            leader_name=state.get("leader_name") or LEADER_NAME,
+            fee_rate=TAKER_FEE_RATE,
+            slip_rate=SLIPPAGE_RATE,
+            append_trade_fn=append_trade,
+            base_dir=BASE_DIR,
+        )
+    except Exception as _cbe:
+        print("[%s] circuit_breaker err: %s" % (now_iso(), _cbe), flush=True)
 
     # 4. Scheduled daily progress report (09:00 and 21:00 CST)
     now_cst = datetime.now(CST)

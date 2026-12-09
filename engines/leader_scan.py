@@ -10,6 +10,11 @@
 """
 import json, statistics, sys, time, urllib.request
 
+try:
+    import cex_criteria as _cc
+except Exception:
+    _cc = None
+
 API = "https://www.okx.com/api/v5/copytrading"
 UA = {"User-Agent": "Mozilla/5.0 leader-scan/2.0"}
 # 只列「真正会在周末/夜间停牌的股票类代币」，不含 XAG/XAU（金属 24/5 连续报价）
@@ -144,6 +149,25 @@ def main():
         n100 = sum(1 for x in lev if x >= 100)
         micro = sum(1 for x in marg if x < 200)
 
+        holds = []
+        for x in h:
+            try:
+                _ot = float(x.get("openTime") or 0)
+                _ct = float(x.get("closeTime") or 0)
+                if _ct > _ot > 0:
+                    holds.append((_ct - _ot) / 60000.0)
+            except Exception:
+                pass
+        med_hold = statistics.median(holds) if holds else None
+        closes_pd = None
+        if holds:
+            _ots = [float(x.get("openTime") or 0) for x in h if float(x.get("openTime") or 0) > 0]
+            _cts = [float(x.get("closeTime") or 0) for x in h if float(x.get("closeTime") or 0) > 0]
+            if _ots and _cts:
+                _span = (max(_cts) - min(_ots)) / 86400000.0
+                if _span >= 1.0:
+                    closes_pd = len(holds) / _span
+
         curm = sum(f(p.get("margin")) for p in cur)
         hidden = sum(1 for p in cur if not p.get("instId"))
         own = c.get("own")
@@ -153,7 +177,7 @@ def main():
             "pnl": pr, "dd": dd, "calmar": calmar, "insts": insts,
             "copyPnl": c.get("copyPnl"), "cop": c.get("cop"), "avgPos": c.get("avgPos"),
             "own": own, "aum": c.get("aum"), "cardWin": c.get("winRate"),
-            "hist": len(h), "lev100_pct": (n100 / len(lev)) if lev else None,
+            "hist": len(h), "med_hold_min": (round(med_hold, 1) if med_hold is not None else None), "closes_per_day": (round(closes_pd, 1) if closes_pd is not None else None), "lev100_pct": (n100 / len(lev)) if lev else None,
             "marg_med": statistics.median(marg) if marg else None,
             "micro_pct": (micro / len(marg)) if marg else None,
             "cur_n": len(cur), "cur_margin": curm, "cur_hidden": hidden,
@@ -170,6 +194,9 @@ def main():
             rej.append("margin_med<100U")
         if row["cur_over_own"] is not None and row["cur_over_own"] > 0.40:
             rej.append("over_own>40%")
+        if _cc is not None:
+            for _fr in _cc.followability_reasons(med_hold, closes_pd):
+                rej.append(_fr)
         if row["hist"] == 0:
             rej.append("no_hist")
         if len(cur) > 0 and hidden == len(cur):

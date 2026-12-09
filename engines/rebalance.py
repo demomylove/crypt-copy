@@ -11,6 +11,11 @@
 import json, os, sys, glob, time, urllib.request
 from datetime import datetime, timezone, timedelta
 
+try:
+    import cex_criteria as _cc
+except Exception:
+    _cc = None
+
 BASE_DIR = "/home/opc/okx-paper-copy"
 CST = timezone(timedelta(hours=8))
 FEISHU_WEBHOOK = os.environ.get("FEISHU_WEBHOOK", "").strip()
@@ -229,6 +234,40 @@ def eval_book(b):
     # A2. quanbai fast-track: closed>=5 and wins==0 (added 2026-12-03)
     if n >= 5 and st.get("wins", 0) == 0 and st.get("losses", 0) >= 5:
         hits.append("已平 %d 笔 0 胜 %d 负（全败预警）" % (n, st.get("losses", 0)))
+    # B. Multi-window consistency + Bayesian win rate (2026-12-10, ported from HL gates; warn-only)
+    _now = datetime.now(timezone.utc)
+    _p7 = _p30 = _pall = 0.0
+    _w = 0
+    for t in closed:
+        try:
+            _p = float(t.get("net_pnl", t.get("pnl")))
+        except Exception:
+            continue
+        _pall += _p
+        if _p > 0:
+            _w += 1
+        _ts = t.get("closed_at") or t.get("ts")
+        _dt = None
+        try:
+            _dt = datetime.strptime(_ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except Exception:
+            pass
+        if _dt is not None:
+            _age = (_now - _dt).days
+            if _age <= 7:
+                _p7 += _p
+            if _age <= 30:
+                _p30 += _p
+    m["pnl_7d"] = round(_p7, 2)
+    m["pnl_30d"] = round(_p30, 2)
+    m["pnl_all"] = round(_pall, 2)
+    if _cc is not None and n >= MIN_SAMPLE_FOR_EVAL and (age_days is None or age_days >= 7):
+        for _r in _cc.window_consistency_reasons(_p7, _p30, _pall):
+            hits.append("multi-window inconsistent: " + _r)
+        _bwr = _cc.bayesian_winrate(_w, n)
+        m["bayes_wr"] = round(_bwr, 3)
+        if n >= 10 and _bwr < _cc.MIN_BAYES_WR:
+            hits.append("Bayesian win rate %.2f (%dW/%d closed, m=20 shrunk) below %.2f" % (_bwr, _w, n, _cc.MIN_BAYES_WR))
     if silent is not None and silent >= SILENT_DAYS:
         hits.append("静默 %d 天无新开仓" % silent)
     # 第 7 条：带单员给跟单者赚的钱是否在恶化（筛选阶段 copyPnl>0 的留场对应判据）
@@ -363,6 +402,27 @@ def pool_scan():
         if any(i.split("-")[0] in STOCK for i in insts):
             print("[pool] skip %s: 含股票代币" % t.get("nickName"))
             continue
+        # Multi-window consistency + blowoff exclusion (2026-12-10, ported from HL gates)
+        if _cc is not None and len(vals) >= 30:
+            _vend = vals[-1]
+            _ts_end = ser[-1][0]
+            def _ago(days):
+                _tgt = _ts_end - days * 86400000
+                _v = vals[0]
+                for _ts2, _vv in ser:
+                    if _ts2 <= _tgt:
+                        _v = _vv
+                    else:
+                        break
+                return _v
+            _r7 = (1.0 + _vend) / (1.0 + _ago(7)) - 1.0
+            _r30 = (1.0 + _vend) / (1.0 + _ago(30)) - 1.0
+            _win_reasons = _cc.window_consistency_reasons(_r7, _r30, _vend)
+            if _r30 > _cc.BLOWOFF_ROI_30D:
+                _win_reasons.append("blowoff: 30d ROI %.0f%% > %.0f%%" % (_r30 * 100, _cc.BLOWOFF_ROI_30D * 100))
+            if _win_reasons:
+                print("[pool] skip %s: %s" % (t.get("nickName"), "; ".join(_win_reasons)))
+                continue
         code = t.get("uniqueCode")
         pub = False
         try:
@@ -370,6 +430,38 @@ def pool_scan():
             arr = d2.get("data") or []
             pub = bool(arr) and all(p.get("instId") for p in arr)
         except Exception: pass
+        # Followability gate (2026-12-10): median hold / close-rate from recent history
+        if _cc is not None:
+            try:
+                _hd = fetch_json("https://www.okx.com/api/v5/copytrading/public-subpositions-history?instType=SWAP&uniqueCode=%s&limit=20" % code)
+                _ha = _hd.get("data") or []
+                if _ha and isinstance(_ha[0], dict) and "subPositions" in _ha[0]:
+                    _ha = _ha[0]["subPositions"]
+                _holds = []
+                for _x in _ha:
+                    try:
+                        _ot = float(_x.get("openTime") or 0)
+                        _ct = float(_x.get("closeTime") or 0)
+                        if _ct > _ot > 0:
+                            _holds.append((_ct - _ot) / 60000.0)
+                    except Exception:
+                        pass
+                if _holds:
+                    _holds.sort()
+                    _med = _holds[len(_holds) // 2] if len(_holds) % 2 == 1 else (_holds[len(_holds) // 2 - 1] + _holds[len(_holds) // 2]) / 2.0
+                    _ots = [float(_x.get("openTime") or 0) for _x in _ha if float(_x.get("openTime") or 0) > 0]
+                    _cts = [float(_x.get("closeTime") or 0) for _x in _ha if float(_x.get("closeTime") or 0) > 0]
+                    _cpd = None
+                    if _ots and _cts:
+                        _span = (max(_cts) - min(_ots)) / 86400000.0
+                        if _span >= 1.0:
+                            _cpd = len(_holds) / _span
+                    _frs = _cc.followability_reasons(_med, _cpd)
+                    if _frs:
+                        print("[pool] skip %s: %s" % (t.get("nickName"), "; ".join(_frs)))
+                        continue
+            except Exception:
+                pass
         out.append(dict(nick=t.get("nickName"), code=code, days=days, pnl=round(pnl * 100, 1),
                         mdd=round(mdd * 100, 1), cop=cop, public=pub,
                         calmar=round(pnl / mdd, 1)))
