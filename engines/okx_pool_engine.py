@@ -120,7 +120,7 @@ def init_or_load_pool():
             active_items.append({
                 "code": code,
                 "name": st.get("leader_name") or code,
-                "eq": float(st.get("last_equity") or st.get("initial_capital") or SLOT_ORIGINAL_CAP),
+                "eq": float(st["last_equity"] if st.get("last_equity") is not None else st.get("initial_capital") or SLOT_ORIGINAL_CAP),
             })
 
     # Seed active slots first
@@ -150,7 +150,7 @@ def init_or_load_pool():
             break
         sf = _state_file(code)
         st = read_json(sf, {})
-        eq = round(float(st.get("last_equity") or SLOT_ORIGINAL_CAP), 2) if st else SLOT_ORIGINAL_CAP
+        eq = round(float(st["last_equity"] if st.get("last_equity") is not None else SLOT_ORIGINAL_CAP), 2) if st else SLOT_ORIGINAL_CAP
         nm = st.get("leader_name") or fallback_name
         pnl = round(eq - SLOT_ORIGINAL_CAP, 2)
         slots.append({
@@ -215,7 +215,7 @@ def sync_pool():
         if sl.get("status") == "ACTIVE" and sl.get("leader_code"):
             st = read_json(_state_file(sl["leader_code"]), {})
             if st and "last_equity" in st:
-                sl["capital"] = round(float(st.get("last_equity") or sl["capital"]), 2)
+                sl["capital"] = round(float(st["last_equity"] if st.get("last_equity") is not None else sl["capital"]), 2)
                 sl["leader_name"] = st.get("leader_name") or sl.get("leader_name")
             cur_eq = float(sl["capital"])
             term_init = float(sl.get("term_initial") or SLOT_ORIGINAL_CAP)
@@ -409,7 +409,7 @@ def record_retire_in_pool(code, settled_eq, leader_name=""):
     for sl in pool["slots"]:
         if sl.get("leader_code") == code:
             term_init = float(sl.get("term_initial") or SLOT_ORIGINAL_CAP)
-            final_eq = round(float(settled_eq if settled_eq is not None else sl.get("capital") or term_init), 2)
+            final_eq = round(float(settled_eq if settled_eq is not None else sl.get("capital", term_init)), 2)
             pnl = round(final_eq - term_init, 2)
             settled_pnl = pnl
             hist = list(sl.get("history") or [])
@@ -656,7 +656,7 @@ def eval_challenger_swap(active_list, backups_list, now_dt=None):
             except Exception:
                 pass
         term_init = float(a.get("term_initial") or st_f.get("initial_capital") or 1000.0)
-        eq = float(a.get("eq") or st_f.get("last_equity") or term_init)
+        eq = float(a["eq"] if a.get("eq") is not None else st_f.get("last_equity", term_init))
         term_roi = ((eq - term_init) / term_init * 100.0) if term_init > 0 else 0.0
         n_open = int(a.get("n_open") or 0)
         n_close = int(a.get("n_close") or 0)

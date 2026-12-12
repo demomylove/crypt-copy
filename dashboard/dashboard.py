@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only dark-theme OKX Resonance, My Copy Trading & Market Dashboard."""
 import base64
+import sys
 import hmac
 import gzip
 import json
@@ -11,6 +12,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import time
 import urllib.request
+
+_engines = os.path.join(os.path.dirname(__file__), '..', 'engines')
+sys.path.insert(0, _engines if os.path.isfile(os.path.join(_engines, 'trade_stats.py')) else '/home/opc/okx-paper-copy')
+import trade_stats
 
 PORT = int(os.environ.get("OKX_WEB_PORT", "9128"))
 BIND = "127.0.0.1"
@@ -871,7 +876,7 @@ async function loadAll() {
     const src = String(b.source || '');
     const init = Number(b.initial_capital || 1000);
     const orig = Number(b.original_slot_capital || init);
-    const eq = Number(b.last_equity || init);
+    const eq = Number(b.last_equity ?? init);
     const ops = Object.values(b.open_positions || {});
     const upl = ops.reduce((s, x) => s + Number(x.last_upl || 0), 0);
     const rlz = Number(b.total_realized_pnl != null ? b.total_realized_pnl : ((b._perf || {}).realized || 0));
@@ -907,7 +912,7 @@ async function loadAll() {
 
   document.getElementById('kpis').innerHTML = `
     <div class="card">
-      <div class="kpi-label">💰 模拟盘全盘总盈亏（含中央池）</div>
+      <div class="kpi-label">💰 模拟盘全盘总盈亏（含中央池）${_pBooks.some(b=>b.funding_pending)?'<span class="badge b-yellow">暂估 · 资金费待核</span>':''}</div>
       <div class="kpi-val ${_totCumPnl>=0?'up':'down'}">${_totCumPnl>=0?'+':''}${fmt(_totCumPnl, 2)} U <span style="font-size:14px;">(${_totCumRoi>=0?'+':''}${fmt(_totCumRoi,2)}%)</span></div>
       <div class="kpi-sub">总本金 <b>${fmt(_poolFixedTot, 0)} U</b> → 总权益 <b>${fmt(_grandEq, 2)} U</b>（含中央现金 ${fmt(_poolCashTot, 2)} U）· ${_pBooks.length} 席 / ${_totOpen} 仓</div>
     </div>
@@ -956,7 +961,7 @@ async function loadAll() {
     for (const b of books) {
       const code = String(b.leader_code || '');
       const src = String(b.source || '');
-      totEq += Number(b.last_equity || b.initial_capital || 1000);
+      totEq += Number(b.last_equity ?? b.initial_capital ?? 1000);
       const grp = (code.startsWith('HL_VAULT_') || src === 'hyperliquid_vault') ? 'HL 金库'
         : ((code === 'HL_RESONANCE' || src === 'hyperliquid_resonance') ? 'HL 共振'
         : ((code.startsWith('HL_') || src === 'hyperliquid') ? 'DEX 单人' : 'CEX 单人'));
@@ -1569,12 +1574,17 @@ async function loadAll() {
     }
     if (kpi) {
       const roi = Number(ib.roi_pct || 0);
-      const upnl = Number(ib.unrealized_pnl || 0);
+      const perCcy = {};
+      for (const p of pos) {
+        const c = p.currency || '未知';
+        perCcy[c] = (perCcy[c] || 0) + Number(p.unrealized_pnl || 0);
+      }
+      const upnlText = Object.entries(perCcy).map(([ccy,v]) => `${v>=0?'+':''}${v.toFixed(2)} ${ccy}`).join(' / ') || '—';
       kpi.innerHTML = `
         <span>模拟盘账号: <b>${ib.account || '-'}</b></span>
         <span>净值: <b>${Number(ib.net_liquidation||0).toLocaleString()} ${ib.base_currency||'HKD'}</b> (≈ $${Number(ib.net_liquidation_usd||0).toLocaleString()})</span>
         <span>现金: <b>${Number(ib.total_cash||0).toLocaleString()} ${ib.base_currency||'HKD'}</b></span>
-        <span>未实现盈亏: <b class="${upnl>=0?'up':'down'}">${upnl>=0?'+':''}${upnl.toFixed(2)} ${ib.base_currency||'HKD'}</b></span>
+        <span>持仓浮盈合计 <b>${upnlText}</b></span>
         <span>累计 ROI: <b class="${roi>=0?'up':'down'}">${roi>=0?'+':''}${roi.toFixed(2)}%</b></span>
         <span>目标篮子: <b>${(ib.target_basket||[]).length} 只 (1.0x无杠杆)</b></span>`;
     }
@@ -2164,12 +2174,14 @@ async function loadAll() {
         const aCls = sm.alpha_vs_btc_pct >= 0 ? 'up' : 'down';
         sumEl.innerHTML = `
           <div>
+            ${sm.funding_pending ? `<span class="badge b-yellow">暂估 · ${sm.funding_books} 席资金费待核，共 ${sm.funding_pending} 个持仓时段</span>` : ''}
             <b>模拟总净值</b> <span class="${pCls}">${fmt(sm.paper_eq, 2)} U (${sm.paper_pnl>=0?'+':''}${fmt(sm.paper_pnl,2)} U / ${sm.paper_roi_pct>=0?'+':''}${fmt(sm.paper_roi_pct,2)}%)</span>
             &nbsp;｜&nbsp;
             <b>折实盘净值</b> <span class="${lCls}">${fmt(sm.live_adj_eq, 2)} U (${sm.live_adj_pnl>=0?'+':''}${fmt(sm.live_adj_pnl,2)} U / ${sm.live_adj_roi_pct>=0?'+':''}${fmt(sm.live_adj_roi_pct,2)}%)</span>
             <span style="color:var(--muted);font-size:11px;">（已扣分成 ${fmt(sm.profit_share_usd,2)} U + 滑点缓冲 ${fmt(sm.slip_buffer_usd,2)} U）</span>
           </div>
           <div style="font-size:12px;">
+            ${sm.exposure ? `<div>跟单敞口（不含金库） · 总名义 ${fmt(sm.exposure.gross,2)} U · 净多空 ${fmt(sm.exposure.net,2)} U · CEX 最大单席占比 ${fmt(sm.exposure.largest_cex_pct,1)}%</div>` : ''}
             <b>同期对照（${sm.bench_points || 0} 点）</b>：MOM <span class="${sm.mom_chg_pct>=0?'up':'down'}">${sm.mom_chg_pct>=0?'+':''}${fmt(sm.mom_chg_pct,2)}%</span>
             · BTC <span class="${sm.btc_chg_pct>=0?'up':'down'}">${sm.btc_chg_pct>=0?'+':''}${fmt(sm.btc_chg_pct,2)}%</span>
             · 相对 BTC 超额 Alpha <b class="${aCls}">${sm.alpha_vs_btc_pct>=0?'+':''}${fmt(sm.alpha_vs_btc_pct,2)}%</b>
@@ -2221,7 +2233,7 @@ async function loadAll() {
             <td class="${pCls}">${r.term_pnl>=0?'+':''}${fmt(r.term_pnl,2)} U (${r.term_roi_pct>=0?'+':''}${fmt(r.term_roi_pct,2)}%)</td>
             <td style="color:var(--muted);font-size:11px;">-${fmt(r.friction,2)} U <span style="opacity:0.75;">(${r.lock_note})</span></td>
             <td class="${lCls}"><b>${r.live_adj_pnl>=0?'+':''}${fmt(r.live_adj_pnl,2)} U</b> (${r.live_adj_roi_pct>=0?'+':''}${fmt(r.live_adj_roi_pct,2)}%)</td>
-            <td>${fmt(r.days,1)}天 / ${r.group==='HL金库'?'—':(r.n_closed+'笔')}</td>
+            <td title="完整交易胜率 ${r.win_rate_pct ?? '—'}% · 盈利因子 ${r.profit_factor ?? '—'} · 单笔期望 ${r.expectancy ?? '—'} U">${fmt(r.days,1)}天 / ${r.group==='HL金库'?'—':(r.n_closed+' 笔完整 / '+r.n_exits+' 次退出')}</td>
             <td class="${ddCls}">${fmt(r.max_dd_pct,1)}%</td>
             <td>${fmt(r.calmar,2)}</td>
             <td><span class="badge ${gCls}">${r.grad_label}</span> <span style="color:var(--muted);font-size:11px;">${r.grad_note}</span></td>
@@ -2383,7 +2395,7 @@ async function loadAll() {
     const agg = list.map(ps => {
       const init = Number(ps.initial_capital || 1000);
       const origCap = Number(ps.original_slot_capital || init);
-      const eq = Number(ps.last_equity || init);
+      const eq = Number(ps.last_equity ?? init);
       const openVals = Object.values(ps.open_positions || {});
       const termPnl = eq - init;
       const cumPnl = eq - origCap;
@@ -2656,9 +2668,10 @@ async function loadAll() {
       return ` <span style="color:var(--muted);font-size:11px">[${s}]</span>`;
     };
     document.getElementById('paperTrades').innerHTML = evs.length ? evs.slice(0, 18).map(t => {
-      const ev = t.event || 'EVENT';
+      const ev = t.action || t.event || 'EVENT';
       const inst = t.inst_id || '隐藏币种';
-      const tm = (t.closed_at || t.opened_at || '').slice(5, 16).replace('T', ' ');
+      const tm = (t.closed_at || t.ts || t.opened_at || '').slice(5, 16).replace('T', ' ');
+      if (ev === 'FUNDING') return `<div class="ev-item"><span class="ev-time">${tm}</span> 资金费 · ${inst} · ${fmt(-Number(t.amount),6)} U</div>`;
       const who = t.leader_name || t.leader || t._book_name || '-';
       if (ev === 'CLOSE' || ev === 'close') {
         const np = Number(t.net_pnl || t.pnl || 0);
@@ -2669,7 +2682,7 @@ async function loadAll() {
   }
   if (false) {
     const init = Number(ps.initial_capital || 1000);
-    const eq = Number(ps.last_equity || init);
+    const eq = Number(ps.last_equity ?? init);
     const diff = eq - init;
     const roi = init > 0 ? (diff / init * 100) : 0;
     const cash = Number(ps.cash_balance || 0);
@@ -2720,9 +2733,10 @@ async function loadAll() {
       </tr>`;
     }).join('') : '<tr><td colspan="6" class="empty">当前空仓，等待带单员开仓</td></tr>';
     document.getElementById('paperTrades').innerHTML = pt.length ? pt.slice(0, 12).map(t => {
-      const ev = t.event || 'EVENT';
+      const ev = t.action || t.event || 'EVENT';
       const inst = t.inst_id || '隐藏币种';
-      const tm = (t.closed_at || t.opened_at || '').slice(5, 16).replace('T', ' ');
+      const tm = (t.closed_at || t.ts || t.opened_at || '').slice(5, 16).replace('T', ' ');
+      if (ev === 'FUNDING') return `<div class="ev-item"><span class="ev-time">${tm}</span> 资金费 · ${inst} · ${fmt(-Number(t.amount),6)} U</div>`;
       if (ev === 'CLOSE') {
         const np = Number(t.net_pnl || 0);
         return `<div class="ev-item"><span class="ev-time">${tm}</span><span class="badge ${np>=0?'b-long':'b-short'}">平仓</span> <b>${inst}</b> ${(t.side||'').toUpperCase()} · 净盈亏 <b class="${np>=0?'up':'down'}">${np>=0?'+':''}${fmt(np,2)} U</b> (${fmt(t.roi_on_margin_pct,1)}%)</div>`;
@@ -2809,7 +2823,7 @@ def _all_paper_books():
             st["unmask_label"] = UNMASK_GROUP_LABEL
             if code in UNMASK_GROUP_NOTES:
                 st["unmask_note"] = UNMASK_GROUP_NOTES[code]
-        st["_trades"] = read_tail_jsonl(tp, 60)
+        st["_trades"] = [trade_stats.normalize(t) for t in read_tail_jsonl(tp, 60)]
         # 反推置信度（只对隐藏币种账本有意义）
         _umf = ("/home/opc/okx-paper-copy/unmask.json" if code == "B74FC756C8EE894B"
                 else "/home/opc/okx-paper-copy/unmask_%s.json" % code)
@@ -2819,6 +2833,8 @@ def _all_paper_books():
         # 时延滑点成本 + 净值曲线（从完整 trades 文件算）
         st["_perf"] = _perf_stats(tp, float(st.get("initial_capital") or 1000.0),
                                   float(st.get("last_equity") or 0))
+        if code.startswith(("BN_", "BY_", "HL_")) and not code.startswith("HL_VAULT_"):
+            st["wins"], st["losses"] = st["_perf"]["wins"], st["_perf"]["losses"]
         # 注入优胜涨薪实盘倍率与绩效档位（CEX 取自 okx_pool.json，HL 取自 state.perf_mult）
         if code in _pool_by_code:
             _sl = _pool_by_code[code]
@@ -2861,7 +2877,8 @@ def _perf_stats(trades_path, init, cur_eq):
     realized = 0.0
     n_close = 0
     for r in rows:
-        ev = (r.get("event") or "").upper()
+        r = trade_stats.normalize(r)
+        ev = r["event"]
         if ev == "OPEN":
             opens[r.get("sub_id")] = r
             try:
@@ -2877,6 +2894,11 @@ def _perf_stats(trades_path, init, cur_eq):
                     slip_u += dev * float(r.get("notional") or 0)
             except Exception:
                 pass
+        elif ev == "FUNDING":
+            cost = float(r.get("amount") or 0)
+            eq -= cost
+            realized -= cost
+            nav.append({"eq":round(eq,2), "t":r.get("ts")})
         elif ev == "CLOSE":
             n_close += 1
             try:
@@ -2886,12 +2908,13 @@ def _perf_stats(trades_path, init, cur_eq):
             realized += pnl
             eq += pnl
             nav.append({"eq": round(eq, 2), "t": r.get("closed_at") or r.get("opened_at")})
-    nav.append({"eq": round(cur_eq or eq, 2), "t": "now"})
+    stats = trade_stats.summary(rows)
+    nav.append({"eq": round(cur_eq if cur_eq is not None else eq, 2), "t": "now"})
     return {"slip_u": round(slip_u, 2),
             "slip_bp": round(slip_bp_sum / slip_bp_n, 1) if slip_bp_n else 0.0,
             "slip_n": slip_bp_n,
             "realized": round(realized, 2),
-            "n_close": n_close,
+            "n_close": stats["n_closed"], **stats,
             "nav": nav[-60:]}
 
 
@@ -3292,14 +3315,14 @@ class Handler(BaseHTTPRequestHandler):
                     if st:
                         init_c = float(st.get("initial_capital") or 1000.0)
                         orig_c = float(st.get("original_slot_capital") or init_c)
-                        eq_v = float(st.get("last_equity") or init_c)
+                        eq_v = float(st["last_equity"] if st.get("last_equity") is not None else init_c)
                         peak_v = float(st.get("peak_equity") or eq_v)
                         r["eq"] = round(eq_v, 2)
                         r["roi_pct"] = round((eq_v - orig_c) / orig_c * 100.0, 2) if orig_c > 0 else 0.0
                         r["cur_dd_pct"] = round((peak_v - eq_v) / peak_v * 100.0, 2) if peak_v > 0 else 0.0
                         r["slot_history"] = st.get("slot_history") or []
                         r["n_open"] = len(st.get("open_positions") or {})
-                        r["n_close"] = int(st.get("wins") or 0) + int(st.get("losses") or 0)
+                        r["n_close"] = len(trade_stats.completed(trade_stats.load(f"/home/opc/okx-paper-copy/trades_{code}.jsonl")))
                         r["lifecycle_status"] = st.get("lifecycle_status", r.get("lifecycle_status", "active"))
                         r["halted"] = bool(st.get("halted", False))
                         r["halt_reason"] = st.get("halt_reason")

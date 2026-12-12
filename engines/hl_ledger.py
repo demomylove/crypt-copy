@@ -69,8 +69,19 @@ def _connect(base_dir):
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_ledger_events_code_seq ON ledger_events(code, seq)"
     )
+    conn.execute("CREATE TABLE IF NOT EXISTS pending_retirements (code TEXT PRIMARY KEY, receipt TEXT NOT NULL)")
     conn.commit()
     return conn
+
+
+def pending_retirements(base_dir):
+    with contextlib.closing(_connect(base_dir)) as conn:
+        return [(k, json.loads(v)) for k, v in conn.execute("SELECT code,receipt FROM pending_retirements")]
+
+
+def finish_retirement(base_dir, code):
+    with contextlib.closing(_connect(base_dir)) as conn, conn:
+        conn.execute("DELETE FROM pending_retirements WHERE code=?", (code,))
 
 
 def make_event_id(code, ev):
@@ -195,7 +206,7 @@ def project_to_files(base_dir, code, state_path, trades_path):
         atomic_write_text(trades_path, "\n".join(r[0] for r in erows) + "\n")
 
 
-def commit_ledger(base_dir, code, state, new_events=None, state_path=None, trades_path=None):
+def commit_ledger(base_dir, code, state, new_events=None, state_path=None, trades_path=None, retirement=None):
     """
     Atomically commit state + any new events in a single SQLite transaction,
     then materialize JSON/JSONL projections for dashboard readability.
@@ -207,6 +218,9 @@ def commit_ledger(base_dir, code, state, new_events=None, state_path=None, trade
     conn = _connect(base_dir)
     try:
         with conn:
+            if retirement is not None:
+                conn.execute("INSERT INTO pending_retirements(code,receipt) VALUES(?,?)",
+                             (code, json.dumps(retirement, allow_nan=False)))
             cur_max = conn.execute(
                 "SELECT COALESCE(MAX(seq), 0) FROM ledger_events WHERE code = ?", (code,)
             ).fetchone()[0]

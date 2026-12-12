@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """okx_approval.py — OKX 固定资金池席位快照 + 一键人工/自动审批（淘汰结算 / 继承资金上岗）"""
 import glob
+import fcntl
 import json
 import math
 import os
@@ -255,7 +256,7 @@ def build_rotation_snapshot():
     for code, fp, st in _all_okx_state_files():
         init_c = float(st.get("initial_capital") or 1000.0)
         orig_c = float(st.get("original_slot_capital") or init_c)
-        eq = float(st.get("last_equity") or init_c)
+        eq = float(st["last_equity"] if st.get("last_equity") is not None else init_c)
         peak = float(st.get("peak_equity") or max(init_c, eq))
         roi_pct = round((eq - orig_c) / orig_c * 100.0, 2) if orig_c > 0 else 0.0
         cur_dd_pct = round((peak - eq) / peak * 100.0, 2) if peak > 0 else 0.0
@@ -589,6 +590,18 @@ def _audit(rec):
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def _retired_membership(code, retired):
+    # HL and CEX share this file. Serialize the read/modify/replace operation.
+    with open(os.path.join(BASE_DIR, ".hl_pool.lock"), "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = []
+        if os.path.exists(RETIRED_FILE):
+            with open(RETIRED_FILE, encoding="utf-8") as f:
+                rows = list(json.load(f))
+        if (code in rows) != retired:
+            atomic_write_json(RETIRED_FILE, rows + [code] if retired else [c for c in rows if c != code])
+
+
 def execute_action(action, code, nick="", remote_addr="unknown"):
     import okx_pool_engine
     code = str(code or "").strip()
@@ -630,10 +643,7 @@ def execute_action(action, code, nick="", remote_addr="unknown"):
         settled_eq = float(st_after.get("last_equity")) if st_after and "last_equity" in st_after else None
         leader_nm = nick or st_after.get("leader_name") or code
 
-        ret_list = read_json(RETIRED_FILE, [])
-        if code not in ret_list:
-            ret_list.append(code)
-            atomic_write_json(RETIRED_FILE, ret_list)
+        _retired_membership(code, True)
 
         okx_pool_engine.record_retire_in_pool(code, settled_eq, leader_name=leader_nm)
         _pl = okx_pool_engine.read_json(okx_pool_engine.POOL_FILE, None)
@@ -661,10 +671,7 @@ def execute_action(action, code, nick="", remote_addr="unknown"):
         inherited_cap = round(float(sl.get("term_initial") or okx_pool_engine.SLOT_ORIGINAL_CAP), 2)
         orig_cap = round(float(sl.get("original_capital") or okx_pool_engine.SLOT_ORIGINAL_CAP), 2)
 
-        ret_list = read_json(RETIRED_FILE, [])
-        if code in ret_list:
-            ret_list = [x for x in ret_list if x != code]
-            atomic_write_json(RETIRED_FILE, ret_list)
+        _retired_membership(code, False)
         _pl = okx_pool_engine.read_json(okx_pool_engine.POOL_FILE, None)
         if isinstance(_pl, dict) and code in (_pl.get("recalled_candidates") or []):
             _pl["recalled_candidates"] = [x for x in _pl["recalled_candidates"] if x != code]
@@ -722,7 +729,7 @@ Type=simple
 WorkingDirectory=/home/opc/okx-paper-copy
 EnvironmentFile=/home/opc/okx-paper-copy/webhook.env
 Environment=LEADER_CODE={code}
-Environment=LEADER_NAME={nick}
+Environment={json.dumps('LEADER_NAME=' + nick.replace('%','%%'), ensure_ascii=False)}
 Environment=INITIAL_CAPITAL={inherited_cap:.2f}
 Environment=POLL_SECONDS={poll_sec}{extra_env}
 ExecStart=/usr/bin/python3 /home/opc/okx-paper-copy/{bot_script}

@@ -31,7 +31,10 @@ def _cst_str():
 def evaluate_trigger(state):
     """Return (triggered: bool, reason: str or None)."""
     init_cap = float(state.get("initial_capital") or 1000.0)
-    eq = float(state.get("last_equity") or state.get("cash_balance") or init_cap)
+    eq = state.get("last_equity")
+    if eq is None:
+        eq = state.get("cash_balance")
+    eq = float(init_cap if eq is None else eq)
     peak = float(state.get("peak_equity") or max(init_cap, eq))
     floor_eq = init_cap * FLOOR_CAPITAL_RATIO
 

@@ -3,6 +3,10 @@
 """binance_bot.py — Binance Futures Copy-Trading Paper Engine (compatible with CEX 6-seat MOM pool)."""
 import json
 import hl_notify
+import cex_funding
+import math
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as WorkerTimeout
+from bybit_bot import fetch_market_prices
 import os
 import sys
 import time
@@ -22,145 +26,6 @@ SLIPPAGE_RATE = 0.0005
 STOP_LOSS_PCT = -0.20  # -20% on position margin
 STOP_LOSS_PRICE_PCT = float(os.environ.get("STOP_LOSS_PRICE_PCT", "0.05"))  # adverse price-move stop (primary since 2026-12-10); margin stop is the fallback
 MAX_ENTRY_DRIFT = 0.05  # skip legacy positions already drifted >5% on first sight
-
-# === Funding fee model (added 2026-12-10) ===
-# Settles REAL historical funding rates at each 8h boundary (00/08/16 UTC).
-# Booked as a realized cash flow at settlement time (how exchanges book it):
-# cash_balance and total_realized_pnl move immediately, the cumulative amount
-# is kept in pos["funding_paid"], and a FUNDING record goes to the trades log.
-# If a historical rate cannot be fetched, last_funding_ts is NOT advanced and
-# a throttled warning is logged -- funding is never estimated.
-FUNDING_INTERVAL_MS = 8 * 3600 * 1000
-_FUNDING_WARN_AT = {}
-
-
-def _funding_warn(msg):
-    _now = int(time.time() * 1000)
-    if _now - _FUNDING_WARN_AT.get(msg, 0) >= 600000:
-        _FUNDING_WARN_AT[msg] = _now
-        print("[%s] funding warn: %s" % (now_iso(), msg), flush=True)
-
-
-_VISION_CACHE = {}
-
-
-def _vision_month(symbol, yy, mm):
-    key = (symbol, yy, mm)
-    ent = _VISION_CACHE.get(key)
-    now_ms = int(time.time() * 1000)
-    if ent is not None and (ent[0] is not None or now_ms - ent[1] < 3600000):
-        return ent[0]
-    rows = None
-    try:
-        import io as _io
-        import zipfile as _zf
-        fn = "%s-fundingRate-%04d-%02d" % (symbol, yy, mm)
-        u = "https://data.binance.vision/data/futures/um/monthly/fundingRate/%s/%s.zip" % (symbol, fn)
-        req = urllib.request.Request(u, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=15) as r:
-            blob = r.read()
-        z = _zf.ZipFile(_io.BytesIO(blob))
-        text = z.read(z.namelist()[0]).decode("utf-8", "replace")
-        rows = {}
-        for line in text.strip().splitlines()[1:]:
-            parts = line.split(",")
-            if len(parts) >= 3:
-                try:
-                    rows[int(parts[0])] = float(parts[2])
-                except Exception:
-                    continue
-        if not rows:
-            rows = None
-    except Exception:
-        rows = None
-    _VISION_CACHE[key] = (rows, now_ms)
-    return rows
-
-
-def _funding_rates(symbol, start_ms, end_ms):
-    """Return {funding_ts_ms: rate} from Binance official sources, or None."""
-    try:
-        url = ("https://fapi.binance.com/fapi/v1/fundingRate?symbol=%s&startTime=%d&endTime=%d&limit=1000"
-               % (symbol, int(start_ms), int(end_ms)))
-        arr = _http_json(url, timeout=10)
-        if isinstance(arr, list) and arr:
-            out = {}
-            for x in arr:
-                try:
-                    out[int(x["fundingTime"])] = float(x["fundingRate"])
-                except Exception:
-                    continue
-            if out:
-                return out
-    except Exception:
-        pass
-    try:
-        out = {}
-        t0 = datetime.fromtimestamp(start_ms / 1000.0, tz=timezone.utc)
-        t1 = datetime.fromtimestamp(end_ms / 1000.0, tz=timezone.utc)
-        y, m = t0.year, t0.month
-        while (y, m) <= (t1.year, t1.month):
-            rows = _vision_month(symbol, y, m)
-            if rows:
-                out.update(rows)
-            m += 1
-            if m > 12:
-                m = 1
-                y += 1
-        return out if out else None
-    except Exception:
-        return None
-
-
-def _settle_funding(state):
-    now_ms = int(time.time() * 1000)
-    cache = {}
-    for _k, _pos in list(state.get("open_positions", {}).items()):
-        if _pos.get("hidden"):
-            continue
-        if "last_funding_ts" not in _pos:
-            _pos["last_funding_ts"] = now_ms
-            _pos.setdefault("funding_paid", 0.0)
-            continue
-        _last = int(_pos.get("last_funding_ts") or now_ms)
-        _b = (_last // FUNDING_INTERVAL_MS + 1) * FUNDING_INTERVAL_MS
-        if _b > now_ms:
-            continue
-        _sym = _k.rsplit("_", 1)[0]
-        if not _sym:
-            continue
-        if _sym not in cache:
-            cache[_sym] = _funding_rates(_sym, _last, now_ms)
-        _rates = cache[_sym]
-        if not _rates:
-            _funding_warn("no funding rates for %s; settlement deferred" % _sym)
-            continue
-        _norm = {}
-        for _ts, _r in _rates.items():
-            _bb = (int(_ts) // FUNDING_INTERVAL_MS) * FUNDING_INTERVAL_MS
-            _norm[_bb if int(_ts) - _bb <= 300000 else int(_ts)] = _r
-        while _b <= now_ms:
-            _rate = _norm.get(_b)
-            if _rate is None:
-                _funding_warn("missing funding rate %s @ %d; settlement deferred" % (_sym, _b))
-                break
-            _notional = float(_pos.get("notional") or 0.0)
-            _cost = _notional * _rate if _pos.get("side") == "long" else -_notional * _rate
-            _pos["funding_paid"] = round(float(_pos.get("funding_paid") or 0.0) + _cost, 6)
-            _pos["last_funding_ts"] = _b
-            state["cash_balance"] = round(float(state["cash_balance"]) - _cost, 4)
-            state["total_realized_pnl"] = round(float(state.get("total_realized_pnl") or 0.0) - _cost, 4)
-            state["total_funding"] = round(float(state.get("total_funding") or 0.0) + _cost, 6)
-            append_trade({
-                "ts": now_iso(), "action": "FUNDING", "sub_id": _k,
-                "inst_id": _pos.get("inst_id"), "side": _pos.get("side"),
-                "rate": _rate, "amount": round(_cost, 6),
-                "notional": round(_notional, 4), "funding_ts": _b,
-            })
-            print("[%s] FUNDING %s %s rate=%.6f cost=%+.4fU" % (
-                now_iso(), _pos.get("inst_id"), _pos.get("side"), _rate, _cost), flush=True)
-            _b += FUNDING_INTERVAL_MS
-
 
 STATE_FILE = os.path.join(BASE_DIR, f"state_{LEADER_CODE}.json")
 TRADES_FILE = os.path.join(BASE_DIR, f"trades_{LEADER_CODE}.jsonl")
@@ -197,8 +62,9 @@ def load_state():
             if isinstance(s, dict) and "open_positions" in s:
                 s.setdefault("ignored_baseline", [])
                 return s
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("unreadable Binance ledger") from exc
+        raise ValueError("invalid Binance ledger")
     return {
         "source": "binance",
         "leader_code": LEADER_CODE,
@@ -227,6 +93,7 @@ def save_state(state):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
     os.replace(tmp, STATE_FILE)
+    cex_funding.flush(state, TRADES_FILE, append_trade)
 
 
 def append_trade(rec):
@@ -265,7 +132,9 @@ def fetch_leader():
     margin_bal = float(dd.get("marginBalance") or dd.get("aumAmount") or 0.0)
     raw_pos = []
     for p in pj["data"]:
-        amt = float(p.get("positionAmount") or 0.0)
+        if p.get("positionAmount") is None:
+            raise ValueError("Binance incomplete positions")
+        amt = float(p["positionAmount"])
         if abs(amt) <= 0:
             continue
         raw_pos.append(p)
@@ -280,11 +149,8 @@ def calc_upl(side, entry, cur_px, notional):
     return notional * (entry - cur_px) / entry
 
 
-def step(state):
+def leader_snapshot():
     margin_bal, raw_pos = fetch_leader()
-    open_map = state["open_positions"]
-    ignored = set(state.get("ignored_baseline") or [])
-
     leader_map = {}
     for p in raw_pos:
         sym = str(p.get("symbol") or "")
@@ -309,28 +175,58 @@ def step(state):
             "lever": min(max(1.0, float(p.get("leverage") or 1.0)), MAX_LEVER),
         }
 
+        if not sym or not math.isfinite(amt) or not math.isfinite(leader_map[key]["mark"]):
+            raise ValueError("invalid leader position")
+    return margin_bal, leader_map
+
+
+def step(state, snapshot=None, leader_err=None):
+    if snapshot is None and leader_err is None:
+        try:
+            snapshot = leader_snapshot()
+        except Exception as exc:
+            leader_err = str(exc)[:180] or type(exc).__name__
+    leader_ok = snapshot is not None
+    margin_bal, leader_map = snapshot if leader_ok else (0, {})
+    open_map = state["open_positions"]
+    ignored = set(state.get("ignored_baseline") or [])
+    # Prefer the venue mark. Independent public perpetual prices cover exits and outages.
+    missing = [k for k in open_map if not (leader_map.get(k, {}).get("mark", 0) > 0)]
+    proxies = fetch_market_prices() if missing else {}
+    stale = []
     # On very first poll of a brand-new book, ignore ALL pre-existing legacy positions (align with HL/Bybit)
-    if not state.get("baseline_initialized"):
+    if leader_ok and not state.get("baseline_initialized"):
         for k in leader_map.keys():
             ignored.add(k)
         state["baseline_initialized"] = True
 
     # Drop ignored keys once leader closes them
-    ignored = {k for k in ignored if k in leader_map}
+    if leader_ok:
+        ignored.intersection_update(leader_map)
     state["ignored_baseline"] = sorted(ignored)
     if margin_bal > 0:
         state["leader_own_capital"] = round(margin_bal, 2)
         _lmu = sum(lp["notional"] / max(lp["raw_lever"], 1.0) for lp in leader_map.values())
         state["leader_margin_ratio"] = round(_lmu / margin_bal, 4)
 
-    # 0. Funding settlement (real historical rates only; never estimated)
-    _settle_funding(state)
+    try:
+        cex_funding.settle(state, TRADES_FILE, "BN")
+    except Exception as exc:
+        state["funding_status"] = "error"
+        state["funding_pending"] = max(1, state.get("funding_pending", 0))
+        print(f"[{now_iso()}] funding replay deferred: {exc}", flush=True)
 
     # 1. Update open positions & check stop-loss / leader close
     for k in list(open_map.keys()):
         pos = open_map[k]
         lp = leader_map.get(k)
-        cur_px = lp["mark"] if (lp and lp["mark"] > 0) else float(pos.get("last_px") or pos["entry_px"])
+        venue_px = lp["mark"] if lp and lp["mark"] > 0 else None
+        cur_px = venue_px or proxies.get(k.rsplit("_", 1)[0])
+        if not cur_px or not math.isfinite(cur_px) or cur_px <= 0:
+            stale.append(k)
+            continue
+        pos["price_source"] = "binance" if venue_px else "perp_proxy"
+        pos["price_at"] = now_iso()
         pos["last_px"] = cur_px
         upl = calc_upl(pos["side"], float(pos["entry_px"]), cur_px, float(pos["notional"]))
         pos["last_upl"] = round(upl, 4)
@@ -340,7 +236,7 @@ def step(state):
         _adv = 0.0
         if _ep > 0 and cur_px > 0:
             _adv = (_ep - cur_px) / _ep if pos["side"] == "long" else (cur_px - _ep) / _ep
-        if k not in leader_map:
+        if leader_ok and k not in leader_map:
             close_reason = "leader_close"
         elif STOP_LOSS_PRICE_PCT > 0 and _adv >= STOP_LOSS_PRICE_PCT:
             close_reason = "price_stop"
@@ -361,7 +257,9 @@ def step(state):
                 state["losses"] = int(state.get("losses") or 0) + 1
             append_trade({
                 "ts": now_iso(),
-                "action": "CLOSE",
+                "action": "CLOSE", "event": "CLOSE", "sub_id": k,
+                "opened_at": pos.get("opened_at"), "closed_at": now_iso(),
+                "notional": pos["notional"], "price_source": pos["price_source"],
                 "reason": close_reason,
                 "inst_id": pos["inst_id"],
                 "side": pos["side"],
@@ -387,11 +285,14 @@ def step(state):
                 base_dir=BASE_DIR,
             )
 
-    # 2. Open new positions
-    for k, lp in ([] if state.get('halted') else leader_map.items()):
+    # Never add risk on missing data or a breached pre-trade equity limit.
+    import cex_circuit_breaker as breaker
+    state["last_equity"] = state["cash_balance"] + sum(p["margin"] + p.get("last_upl",0) for p in open_map.values())
+    blocked = not leader_ok or stale or state.get("halted") or breaker.evaluate_trigger(state)[0]
+    for k, lp in ([] if blocked else leader_map.items()):
         if k in open_map or k in ignored:
             continue
-        cur_px = lp["mark"] or lp["entry"]
+        cur_px = lp["mark"]
         if cur_px <= 0:
             continue
         cur_eq = float(state["cash_balance"]) + sum(float(p["margin"]) + float(p.get("last_upl") or 0.0) for p in open_map.values())
@@ -434,7 +335,8 @@ def step(state):
         }
         append_trade({
             "ts": now_iso(),
-            "action": "OPEN",
+            "action": "OPEN", "event": "OPEN", "sub_id": k,
+            "opened_at": open_map[k]["opened_at"], "notional": open_map[k]["notional"],
             "inst_id": inst_fmt,
             "side": lp["side"],
             "lever": round(lp["lever"], 1),
@@ -461,7 +363,10 @@ def step(state):
     state["peak_equity"] = round(peak, 4)
     state["max_drawdown_pct"] = round(max(float(state.get("max_drawdown_pct") or 0.0), dd), 2)
     state["last_poll_at"] = now_iso()
-    state["last_error"] = None
+    state["stale_symbols"] = stale
+    state["last_error"] = leader_err or ("missing prices: " + ",".join(stale) if stale else None)
+    if leader_ok:
+        state["leader_last_ok_at"] = state["last_poll_at"]
     try:
         import cex_circuit_breaker as _ccb
         _ccb.check_and_enforce(
@@ -485,19 +390,43 @@ def step(state):
     save_state(state)
 
 
+def timed_snapshot():
+    start = time.monotonic()
+    return start, leader_snapshot()
+
+
 def main():
     if not PORTFOLIO_ID:
         print("LEADER_CODE required", flush=True)
         sys.exit(1)
     state = load_state()
     print(f"[{now_iso()}] binance_bot started: {LEADER_NAME} ({LEADER_CODE}) init={state['initial_capital']}", flush=True)
-    while True:
-        try:
-            step(state)
-        except Exception as e:
-            state["last_error"] = str(e)
-            print(f"[{now_iso()}] poll err: {e}", flush=True)
-        time.sleep(POLL_SECONDS)
+    # One in-flight leader request. The ledger has a single writer even on timeout.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        future = None
+        while True:
+            if future is None:
+                future = worker.submit(timed_snapshot)
+            snapshot, err = None, None
+            try:
+                start, data = future.result(timeout=5)
+                future = None
+                if time.monotonic() - start > POLL_SECONDS:
+                    err = "stale leader snapshot"
+                else:
+                    snapshot = data
+            except WorkerTimeout:
+                err = "leader timeout"
+            except Exception as exc:
+                err = str(exc)[:180] or type(exc).__name__
+                future = None
+            try:
+                step(state, snapshot, err)
+            except Exception as exc:
+                state["last_error"] = str(exc)[:180]
+                save_state(state)
+                print(f"[{now_iso()}] poll err: {exc}", flush=True)
+            time.sleep(1 if future is not None else POLL_SECONDS)
 
 
 if __name__ == "__main__":

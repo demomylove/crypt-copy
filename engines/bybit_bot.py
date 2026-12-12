@@ -5,6 +5,7 @@ import argparse
 import fcntl
 import json
 import hl_notify
+import cex_funding
 import os
 import subprocess
 import sys
@@ -31,95 +32,6 @@ STOP_LOSS_RATIO = float(os.environ.get("STOP_LOSS_RATIO", "0.20"))
 STOP_LOSS_PRICE_PCT = float(os.environ.get("STOP_LOSS_PRICE_PCT", "0.05"))  # adverse price-move stop (primary since 2026-12-10); margin-ratio stop is the fallback
 LIQ_LOSS_RATIO = float(os.environ.get("LIQ_LOSS_RATIO", "0.90"))
 MAX_ENTRY_DRIFT = 0.05     # Ignore pre-existing positions drifted >5% on first poll
-
-# === Funding fee model (added 2026-12-10) ===
-# Settles REAL historical funding rates at each 8h boundary (00/08/16 UTC).
-# Booked as a realized cash flow at settlement time (how exchanges book it):
-# cash_balance and total_realized_pnl move immediately, the cumulative amount
-# is kept in pos["funding_paid"], and a FUNDING record goes to the trades log.
-# If a historical rate cannot be fetched, last_funding_ts is NOT advanced and
-# a throttled warning is logged -- funding is never estimated.
-FUNDING_INTERVAL_MS = 8 * 3600 * 1000
-_FUNDING_WARN_AT = {}
-
-
-def _funding_warn(msg):
-    _now = int(time.time() * 1000)
-    if _now - _FUNDING_WARN_AT.get(msg, 0) >= 600000:
-        _FUNDING_WARN_AT[msg] = _now
-        print("[%s] funding warn: %s" % (now_iso(), msg), flush=True)
-
-
-def _funding_rates(symbol, start_ms, end_ms):
-    """Return {funding_ts_ms: rate} from Bybit v5 funding-history, or None."""
-    try:
-        url = ("https://api.bybit.com/v5/market/funding-history?category=linear&symbol=%s&startTime=%d&endTime=%d&limit=200"
-               % (symbol, int(start_ms), int(end_ms)))
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            d = json.loads(r.read().decode("utf-8"))
-        if d.get("retCode") != 0:
-            return None
-        out = {}
-        for x in (d.get("result") or {}).get("list") or []:
-            try:
-                out[int(x["fundingRateTimestamp"])] = float(x["fundingRate"])
-            except Exception:
-                continue
-        return out if out else None
-    except Exception:
-        return None
-
-
-def _settle_funding(state):
-    now_ms = int(time.time() * 1000)
-    cache = {}
-    for _k, _pos in list(state.get("open_positions", {}).items()):
-        if _pos.get("hidden"):
-            continue
-        if "last_funding_ts" not in _pos:
-            _pos["last_funding_ts"] = now_ms
-            _pos.setdefault("funding_paid", 0.0)
-            continue
-        _last = int(_pos.get("last_funding_ts") or now_ms)
-        _b = (_last // FUNDING_INTERVAL_MS + 1) * FUNDING_INTERVAL_MS
-        if _b > now_ms:
-            continue
-        _sym = _pos.get("symbol") or _k.rsplit("_", 1)[0]
-        if not _sym:
-            continue
-        if _sym not in cache:
-            cache[_sym] = _funding_rates(_sym, _last, now_ms)
-        _rates = cache[_sym]
-        if not _rates:
-            _funding_warn("no funding rates for %s; settlement deferred" % _sym)
-            continue
-        _norm = {}
-        for _ts, _r in _rates.items():
-            _bb = (int(_ts) // FUNDING_INTERVAL_MS) * FUNDING_INTERVAL_MS
-            _norm[_bb if int(_ts) - _bb <= 300000 else int(_ts)] = _r
-        while _b <= now_ms:
-            _rate = _norm.get(_b)
-            if _rate is None:
-                _funding_warn("missing funding rate %s @ %d; settlement deferred" % (_sym, _b))
-                break
-            _notional = float(_pos.get("notional") or 0.0)
-            _cost = _notional * _rate if _pos.get("side") == "long" else -_notional * _rate
-            _pos["funding_paid"] = round(float(_pos.get("funding_paid") or 0.0) + _cost, 6)
-            _pos["last_funding_ts"] = _b
-            state["cash_balance"] = round(float(state["cash_balance"]) - _cost, 4)
-            state["total_realized_pnl"] = round(float(state.get("total_realized_pnl") or 0.0) - _cost, 4)
-            state["total_funding"] = round(float(state.get("total_funding") or 0.0) + _cost, 6)
-            append_trade({
-                "event": "FUNDING", "ts": now_iso(), "sub_id": _k,
-                "inst_id": _pos.get("inst_id"), "side": _pos.get("side"),
-                "rate": _rate, "amount": round(_cost, 6),
-                "notional": round(_notional, 4), "funding_ts": _b,
-            })
-            print("[%s] FUNDING %s %s rate=%.6f cost=%+.4fU" % (
-                now_iso(), _pos.get("inst_id"), _pos.get("side"), _rate, _cost), flush=True)
-            _b += FUNDING_INTERVAL_MS
-
 
 STATE_FILE = os.path.join(BASE_DIR, f"state_{LEADER_CODE}.json")
 TRADES_FILE = os.path.join(BASE_DIR, f"trades_{LEADER_CODE}.jsonl")
@@ -276,6 +188,7 @@ def save_state(state):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
     os.replace(tmp, STATE_FILE)
+    cex_funding.flush(state, TRADES_FILE, append_trade)
 
 
 def append_trade(rec):
@@ -354,7 +267,9 @@ def fetch_bybit_positions(mark):
     res = j.get("result") or {}
     if res.get("openTradeInfoProtection") not in (0, None):
         raise RuntimeError("leader enabled openTradeInfoProtection=%s" % res.get("openTradeInfoProtection"))
-    return res.get("data") or []
+    if not isinstance(res.get("data"), list):
+        raise ValueError("Bybit incomplete positions")
+    return res["data"]
 
 
 def _by_mgn_mode(p):
@@ -437,8 +352,12 @@ def step(state, mark):
         ignored = {k for k in ignored if k in leader_map}
         state["ignored_baseline"] = sorted(ignored)
 
-    # 0. Funding settlement (real historical rates only; never estimated)
-    _settle_funding(state)
+    try:
+        cex_funding.settle(state, TRADES_FILE, "BY")
+    except Exception as exc:
+        state["funding_status"] = "error"
+        state["funding_pending"] = max(1, state.get("funding_pending", 0))
+        print(f"[{now_iso()}] funding replay deferred: {exc}", flush=True)
 
     # 1. Update open positions, stop-loss, liq, and leader close
     for k in list(open_map.keys()):
@@ -497,7 +416,7 @@ def step(state, mark):
                 "reason": close_reason,
             })
             open_map.pop(k, None)
-            if close_reason in ("stop_loss_20pct", "liq_stop", "price_stop") and lp is not None:
+            if close_reason in ("stop_loss_20pct", "liq_stop", "price_stop") and (lp is not None or not leader_ok):
                 ignored.add(k)
                 state["ignored_baseline"] = sorted(ignored)
             print(f"[{now_iso()}] CLOSE {pos['inst_id']} {pos['side']} net={net:+.2f}U ({close_reason})", flush=True)
@@ -602,7 +521,7 @@ def step(state, mark):
             "notional": round(my_notional, 4),
             "entry_px": round(entry_px, 8),
             "leader_open_px": lp["entry"],
-            "opened_at": now_iso(),
+            "opened_at": open_map[k]["opened_at"],
             "mom_mult": mom_m,
         })
         print(f"[{now_iso()}] OPEN {inst_fmt} {lp['side']} {lp['lever']}x margin={my_margin:.2f}U (mult={mom_m:.2f}x)", flush=True)

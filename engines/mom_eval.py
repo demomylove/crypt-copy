@@ -10,6 +10,7 @@ CLI:
 """
 
 import glob
+import trade_stats
 import json
 import os
 import sqlite3
@@ -30,7 +31,6 @@ GRAD_MIN_CALMAR = 1.5
 
 # Live-friction assumptions by segment
 CEX_PROFIT_SHARE = 0.15       # 15% typical CEX copy-trading profit share
-VAULT_PROFIT_SHARE = 0.10     # 10% Hyperliquid user vault leader commission (HLP = 0%)
 EXTRA_SLIP_FEE_MULT = 0.50    # +5 bps extra dynamic slippage buffer (~0.5x taker fee paid)
 
 
@@ -88,12 +88,13 @@ def _collect_all_active_books():
 
     # 1. CEX active books
     cex_active_eq = 0.0
+    active_codes = {s["leader_code"] for s in okx_pool.get("slots", []) if s.get("status") == "ACTIVE" and s.get("leader_code")}
     for p in sorted(glob.glob(os.path.join(BASE_DIR, "state_*.json"))):
         st = _read_json(p, {})
         code = str(st.get("leader_code") or "")
-        if not code or code.startswith("HL_") or code in ret:
+        if not code or code.startswith("HL_") or code in ret or code not in active_codes:
             continue
-        eq = float(st.get("last_equity") or st.get("initial_capital") or 1000.0)
+        eq = float(st["last_equity"] if st.get("last_equity") is not None else st.get("initial_capital") or 1000.0)
         cex_active_eq += eq
         books.append({"group": "CEX", "code": code, "state": st})
 
@@ -116,7 +117,7 @@ def _collect_all_active_books():
                 st = _read_json(os.path.join(BASE_DIR, f"state_{code}.json"), {})
             if not st:
                 continue
-            eq = float(st.get("last_equity") or l.get("initial_capital") or 1000.0)
+            eq = float(st["last_equity"] if st.get("last_equity") is not None else l.get("initial_capital") or 1000.0)
             hl_active_eq += eq
             books.append({"group": "HL单人", "code": code, "state": st, "meta": l})
 
@@ -128,7 +129,7 @@ def _collect_all_active_books():
         if not res_st:
             res_st = _read_json(os.path.join(BASE_DIR, "state_HL_RESONANCE.json"), {})
         if res_st:
-            res_eq = float(res_st.get("last_equity") or 1000.0)
+            res_eq = float(res_st["last_equity"] if res_st.get("last_equity") is not None else 1000.0)
             books.append({"group": "HL共振", "code": "HL_RESONANCE", "state": res_st})
     finally:
         if conn:
@@ -141,7 +142,7 @@ def _collect_all_active_books():
         st = _read_json(os.path.join(BASE_DIR, f"state_{code}.json"), {})
         if not st:
             continue
-        eq = float(st.get("last_equity") or v.get("initial_capital") or 1000.0)
+        eq = float(st["last_equity"] if st.get("last_equity") is not None else v.get("initial_capital") or 1000.0)
         vault_active_eq += eq
         books.append({"group": "HL金库", "code": code, "state": st, "meta": v})
 
@@ -181,15 +182,16 @@ def evaluate_book(item, now_utc):
 
     name = st.get("leader_name") or meta.get("name") or code
     init_cap = float(st.get("initial_capital") or meta.get("initial_capital") or 1000.0)
-    eq = float(st.get("last_equity") or init_cap)
+    eq = float(st["last_equity"] if st.get("last_equity") is not None else init_cap)
     peak = float(st.get("peak_equity") or max(init_cap, eq))
     max_dd = float(st.get("max_drawdown_pct") or 0.0)
     cur_dd = ((peak - eq) / peak * 100.0) if peak > 0 else 0.0
     eff_dd = round(max(max_dd, cur_dd), 2)
 
-    wins = int(st.get("wins") or 0)
-    losses = int(st.get("losses") or 0)
-    n_closed = wins + losses
+    rows = trade_stats.load(os.path.join(BASE_DIR, f"trades_{code}.jsonl"))
+    stats = trade_stats.summary(rows)
+    n_closed = stats["n_closed"]
+    pending = int(st.get("funding_pending", 0))
     total_fees = float(st.get("total_fees") or 0.0)
     halted = bool(st.get("halted", False))
 
@@ -206,9 +208,9 @@ def evaluate_book(item, now_utc):
         slip_buf = total_fees * EXTRA_SLIP_FEE_MULT
         lock_note = "15%分成+滑点"
     elif grp == "HL金库":
-        ps_rate = 0.0 if is_hlp else VAULT_PROFIT_SHARE
+        ps_rate = 0.0  # hl_vault_monitor already reports net equity
         slip_buf = 0.0
-        lock_note = "0%费·4天锁" if is_hlp else "10%分成·1天锁"
+        lock_note = "0%费·4天锁" if is_hlp else "已扣分成·1天锁"
     else:
         ps_rate = 0.0
         slip_buf = total_fees * EXTRA_SLIP_FEE_MULT
@@ -234,6 +236,10 @@ def evaluate_book(item, now_utc):
     if days >= 14.0 and live_adj_roi <= -3.0:
         checks_fail.append(f"折实盘{live_adj_roi:+.1f}%≤-3%")
 
+    if pending:
+        checks_wait.append(f"资金费待核 {pending} 个时段")
+    if st.get("last_error") or st.get("stale") or st.get("lifecycle_status") == "draining":
+        checks_wait.append("数据异常或只减仓")
     if days < GRAD_MIN_DAYS:
         checks_wait.append(f"{days:.1f}/{GRAD_MIN_DAYS:.0f}天")
     if (not is_vault) and n_closed < GRAD_MIN_TRADES:
@@ -271,7 +277,8 @@ def evaluate_book(item, now_utc):
         "live_adj_roi_pct": round(live_adj_roi, 2),
         "lock_note": lock_note,
         "days": days,
-        "n_closed": n_closed,
+        **stats,
+        "funding_pending": pending,
         "max_dd_pct": eff_dd,
         "calmar": calmar,
         "halted": halted,
@@ -323,6 +330,28 @@ def record_benchmark_point():
     with open(BENCH_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(pt, ensure_ascii=False) + "\n")
     return pt
+
+
+def exposure(books):
+    # Vault mappings are truncated to the five largest holdings. Exclude them.
+    gross, net, cex = 0., 0., {}
+    by_asset = {}
+    for b in books:
+        if b["group"] == "HL金库":
+            continue
+        for p in b["state"].get("open_positions", {}).values():
+            n = abs(float(p.get("notional") or 0))
+            asset = str(p.get("inst_id") or "?").replace("-USDT-SWAP", "")
+            signed = n if p.get("side") == "long" else -n
+            gross += n
+            net += signed
+            by_asset[asset] = by_asset.get(asset, 0) + signed
+            if b["group"] == "CEX":
+                cex[b["code"]] = cex.get(b["code"], 0) + n
+    top = max(cex, key=cex.get) if cex else None
+    return dict(gross=round(gross, 2), net=round(net, 2),
+                by_asset={k:round(v, 2) for k,v in by_asset.items()},
+                largest_cex=top, largest_cex_pct=round(cex[top] / sum(cex.values()) * 100, 1) if sum(cex.values()) else 0)
 
 
 def build_eval_snapshot():
@@ -382,6 +411,9 @@ def build_eval_snapshot():
         "summary": {
             "total_fixed": pools["total_fixed"],
             "paper_eq": pools["total_eq"],
+            "funding_pending": sum(e["funding_pending"] for e in evals),
+            "funding_books": sum(e["funding_pending"] > 0 for e in evals),
+            "exposure": exposure(books),
             "paper_pnl": paper_pnl,
             "paper_roi_pct": round(paper_pnl / pools["total_fixed"] * 100.0, 2) if pools["total_fixed"] > 0 else 0.0,
             "profit_share_usd": tot_ps,

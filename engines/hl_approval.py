@@ -10,6 +10,8 @@ Allowed actions (strict whitelist — NEVER auto-resets capital or bypasses 8% h
 """
 
 import fcntl
+import math
+import re
 import json
 import os
 import time
@@ -89,6 +91,52 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
     if not code or not code.startswith("HL_") or code == "HL_RESONANCE":
         return 400, {"ok": False, "error": f"无效的 Hyperliquid 单人交易员代码: {code}"}
 
+    if not re.fullmatch(r'HL_[A-Za-z0-9_]+', code):
+        return 400, {"ok": False, "error": "交易员代码无效"}
+    # Always lock the seat before the shared pool. Refresh config inside both locks.
+    with open(os.path.join(base_dir, f".hl_lock_{code}"), "a+") as seat:
+        fcntl.flock(seat, fcntl.LOCK_EX)
+        with open(os.path.join(base_dir, ".hl_pool.lock"), "a+") as pool:
+            fcntl.flock(pool, fcntl.LOCK_EX)
+            _recover_retirement(base_dir)
+            return _execute_locked(base_dir, action, code, remote_addr, push_feishu)
+
+
+def _recover_retirement(base_dir):
+    # SQLite commits the final state, close events and sweep intent together.
+    # Publish config (cash + status + receipt) in one replace. Replay is safe.
+    for code, entry in hl_ledger.pending_retirements(base_dir):
+        path = os.path.join(base_dir, "hl_leaders.json")
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        target = next(x for x in cfg["leaders"] if x["code"] == code)
+        q = cfg.setdefault("retired_capital_queue", [])
+        if not any(r.get("from_code") == code and r.get("claimed_by") == "central_pool" for r in q):
+            cfg["pool_cash"] = round(float(cfg["pool_cash"]) + entry["amount"], 2)
+            q.append(entry)
+        target.update(status="retired", retired_at=entry["retired_at"])
+        _write_json_atomic(path, cfg)
+        rp = os.path.join(base_dir, "retired_leaders.json")
+        if os.path.exists(rp):
+            with open(rp, encoding="utf-8") as f:
+                retired = list(json.load(f))
+        else:
+            retired = []
+        if code not in retired:
+            _write_json_atomic(rp, retired + [code])
+        hl_ledger.finish_retirement(base_dir, code)
+
+
+def recover_retirements(base_dir):
+    with open(os.path.join(base_dir, ".hl_pool.lock"), "a+") as pool:
+        try:
+            fcntl.flock(pool, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        _recover_retirement(base_dir)
+
+
+def _execute_locked(base_dir, action, code, remote_addr, push_feishu):
     leaders_path = os.path.join(base_dir, "hl_leaders.json")
     retired_path = os.path.join(base_dir, "retired_leaders.json")
     scan_path = os.path.join(base_dir, "hl_leader_scan.json")
@@ -136,16 +184,17 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
 
     if action in ("retire", "force_retire"):
         target = next((x for x in leaders if x.get("code") == code), None)
-        if not target and code in retired_set:
+        if (not target and code in retired_set) or (target and target.get("status") == "retired"):
             return 200, {"ok": True, "message": f"{code} 已在退役名单中"}
         if not target:
             return 404, {"ok": False, "error": f"未找到交易员 {code}"}
 
         st_path = os.path.join(base_dir, f"state_{code}.json")
         tr_path = os.path.join(base_dir, f"trades_{code}.jsonl")
-        lock_path = os.path.join(base_dir, f".hl_lock_{code}")
+        if remote_addr == "auto_drain" and target.get("status") != "draining":
+            return 409, {"ok": False, "error": "席位不在只减仓状态"}
 
-        # Pre-fetch live mids outside lock if force_retire
+        # Fetch prices only for explicit force_retire
         mids = {}
         if action == "force_retire":
             try:
@@ -160,105 +209,100 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
                 mids = {}
 
         force_closed_summary = []
-        with open(lock_path, "a+") as _lf:
-            fcntl.flock(_lf.fileno(), fcntl.LOCK_EX)
-            try:
-                st = hl_ledger.load_state(base_dir, code, st_path, tr_path) or _read_json(st_path, {})
-                open_pos = (st or {}).get("open_positions") or {}
-                open_n = len(open_pos)
-                if open_n > 0 and action == "retire":
-                    return 400, {
-                        "ok": False,
-                        "error": f"{target.get('name', code)} 当前仍有 {open_n} 笔在持仓位，禁止直接退役；请先点「切只减仓(draining)」后再点「强平退役」或等持仓归零。",
-                    }
-                if open_n > 0 and action == "force_retire":
-                    fee_rate = float(cfg.get("taker_fee_rate", 0.00045))
-                    slip_bps = float(cfg.get("slippage_bps", 5.0))
-                    slip_f = slip_bps / 10000.0
-                    close_events = []
-                    # Validate prices for all open positions before mutating
-                    close_prices = {}
-                    for sub_id, p in open_pos.items():
-                        coin = str(p.get("hl_coin") or str(p.get("inst_id") or "").split("-")[0]).strip()
-                        ref_px = float(mids.get(coin) or 0.0)
-                        if ref_px <= 0:
-                            ref_px = float(p.get("last_px") or 0.0)
-                        if ref_px <= 0:
-                            return 502, {"ok": False, "error": f"无法获取 {coin} 最新行情价，已中止强平退役"}
-                        close_prices[sub_id] = ref_px
-                    for sub_id in list(open_pos.keys()):
-                        p = st["open_positions"].pop(sub_id, None)
-                        if not p:
-                            continue
-                        ref_px = close_prices[sub_id]
-                        side = p.get("side", "long")
-                        qty = float(p.get("qty") or 0.0)
-                        if qty <= 0 and float(p.get("entry_px") or 0.0) > 0:
-                            qty = float(p.get("notional") or 0.0) / float(p["entry_px"])
-                        close_px = ref_px * (1.0 - slip_f) if side == "long" else ref_px * (1.0 + slip_f)
-                        entry_px = float(p.get("entry_px") or 0.0)
-                        gross_pnl = qty * (close_px - entry_px) if side == "long" else qty * (entry_px - close_px)
-                        close_notional = qty * close_px
-                        close_fee = close_notional * fee_rate
-                        open_fee = float(p.get("open_fee") or 0.0)
-                        margin = float(p.get("margin") or 0.0)
-                        raw_returned = margin + gross_pnl - close_fee
-                        if raw_returned < 0.0:
-                            actual_net_pnl = -margin - open_fee
-                            returned_cash = 0.0
-                        else:
-                            actual_net_pnl = gross_pnl - open_fee - close_fee
-                            returned_cash = raw_returned
-                        st["cash_balance"] = round(float(st.get("cash_balance") or 0.0) + returned_cash, 4)
-                        st["total_fees"] = round(float(st.get("total_fees") or 0.0) + close_fee, 6)
-                        st["total_realized_pnl"] = round(float(st.get("total_realized_pnl") or 0.0) + actual_net_pnl, 4)
-                        if actual_net_pnl >= 0:
-                            st["wins"] = int(st.get("wins", 0)) + 1
-                        else:
-                            st["losses"] = int(st.get("losses", 0)) + 1
-                        roi_pct = (actual_net_pnl / margin * 100.0) if margin > 0 else 0.0
-                        close_events.append({
-                            "event": "CLOSE",
-                            "sub_id": sub_id,
-                            "inst_id": p.get("inst_id"),
-                            "side": side,
-                            "lever": p.get("lever"),
-                            "qty": round(qty, 8),
-                            "margin": round(margin, 4),
-                            "notional": round(float(p.get("notional") or 0.0), 4),
-                            "close_notional": round(close_notional, 4),
-                            "entry_px": round(entry_px, 8),
-                            "close_px": round(close_px, 8),
-                            "net_pnl": round(actual_net_pnl, 4),
-                            "roi_on_margin_pct": round(roi_pct, 2),
-                            "opened_at": p.get("opened_at"),
-                            "closed_at": _utc_now_iso(),
-                            "reason": "manual_force_retire",
-                            "rule_version": cfg.get("rule_version", "v2.5-revB"),
-                        })
-                        force_closed_summary.append(f"{p.get('inst_id')} {side.upper()} {actual_net_pnl:+.2f}U")
-                    eq_final = round(float(st.get("cash_balance") or 0.0), 4)
-                    st["last_equity"] = eq_final
-                    if eq_final > float(st.get("peak_equity") or 0.0):
-                        st["peak_equity"] = eq_final
-                    peak = float(st.get("peak_equity") or eq_final)
-                    if peak > 0:
-                        dd = (peak - eq_final) / peak * 100.0
-                        if dd > float(st.get("max_drawdown_pct") or 0.0):
-                            st["max_drawdown_pct"] = round(dd, 2)
-                    st["lifecycle_status"] = "retired"
-                    st["retired_at"] = _utc_now_iso()
-                    st["last_poll_at"] = _utc_now_iso()
-                    hl_ledger.commit_ledger(base_dir, code, st, new_events=close_events, state_path=st_path, trades_path=tr_path)
-            finally:
-                fcntl.flock(_lf.fileno(), fcntl.LOCK_UN)
-
+        close_events = []
+        st = hl_ledger.load_state(base_dir, code, st_path, tr_path) or _read_json(st_path, {})
+        if not st or st.get("leader_code") != code or st.get("cash_balance") is None or not isinstance(st.get("open_positions"), dict):
+            return 409, {"ok": False, "error": "未取得完整账本，暂停结算"}
+        open_pos = st["open_positions"]
+        open_n = len(open_pos)
+        if open_n > 0 and action == "retire":
+            return 400, {
+                "ok": False,
+                "error": f"{target.get('name', code)} 当前仍有 {open_n} 笔在持仓位，禁止直接退役；请先点「切只减仓(draining)」后再点「强平退役」或等持仓归零。",
+            }
+        if open_n > 0 and action == "force_retire":
+            fee_rate = float(cfg.get("taker_fee_rate", 0.00045))
+            slip_bps = float(cfg.get("slippage_bps", 5.0))
+            slip_f = slip_bps / 10000.0
+            close_events = []
+            # Validate prices for all open positions before mutating
+            close_prices = {}
+            for sub_id, p in open_pos.items():
+                coin = str(p.get("hl_coin") or str(p.get("inst_id") or "").split("-")[0]).strip()
+                ref_px = float(mids.get(coin) or 0.0)
+                if ref_px <= 0:
+                    ref_px = float(p.get("last_px") or 0.0)
+                if ref_px <= 0:
+                    return 502, {"ok": False, "error": f"无法获取 {coin} 最新行情价，已中止强平退役"}
+                close_prices[sub_id] = ref_px
+            for sub_id in list(open_pos.keys()):
+                p = st["open_positions"].pop(sub_id, None)
+                if not p:
+                    continue
+                ref_px = close_prices[sub_id]
+                side = p.get("side", "long")
+                qty = float(p.get("qty") or 0.0)
+                if qty <= 0 and float(p.get("entry_px") or 0.0) > 0:
+                    qty = float(p.get("notional") or 0.0) / float(p["entry_px"])
+                close_px = ref_px * (1.0 - slip_f) if side == "long" else ref_px * (1.0 + slip_f)
+                entry_px = float(p.get("entry_px") or 0.0)
+                gross_pnl = qty * (close_px - entry_px) if side == "long" else qty * (entry_px - close_px)
+                close_notional = qty * close_px
+                close_fee = close_notional * fee_rate
+                open_fee = float(p.get("open_fee") or 0.0)
+                margin = float(p.get("margin") or 0.0)
+                raw_returned = margin + gross_pnl - close_fee
+                if raw_returned < 0.0:
+                    actual_net_pnl = -margin - open_fee
+                    returned_cash = 0.0
+                else:
+                    actual_net_pnl = gross_pnl - open_fee - close_fee
+                    returned_cash = raw_returned
+                st["cash_balance"] = round(float(st.get("cash_balance") or 0.0) + returned_cash, 4)
+                st["total_fees"] = round(float(st.get("total_fees") or 0.0) + close_fee, 6)
+                st["total_realized_pnl"] = round(float(st.get("total_realized_pnl") or 0.0) + actual_net_pnl, 4)
+                if actual_net_pnl >= 0:
+                    st["wins"] = int(st.get("wins", 0)) + 1
+                else:
+                    st["losses"] = int(st.get("losses", 0)) + 1
+                roi_pct = (actual_net_pnl / margin * 100.0) if margin > 0 else 0.0
+                close_events.append({
+                    "event": "CLOSE",
+                    "sub_id": sub_id,
+                    "inst_id": p.get("inst_id"),
+                    "side": side,
+                    "lever": p.get("lever"),
+                    "qty": round(qty, 8),
+                    "margin": round(margin, 4),
+                    "notional": round(float(p.get("notional") or 0.0), 4),
+                    "close_notional": round(close_notional, 4),
+                    "entry_px": round(entry_px, 8),
+                    "close_px": round(close_px, 8),
+                    "net_pnl": round(actual_net_pnl, 4),
+                    "roi_on_margin_pct": round(roi_pct, 2),
+                    "opened_at": p.get("opened_at"),
+                    "closed_at": _utc_now_iso(),
+                    "reason": "manual_force_retire",
+                    "rule_version": cfg.get("rule_version", "v2.5-revB"),
+                })
+                force_closed_summary.append(f"{p.get('inst_id')} {side.upper()} {actual_net_pnl:+.2f}U")
+            eq_final = round(float(st.get("cash_balance") or 0.0), 4)
+            st["last_equity"] = eq_final
+            if eq_final > float(st.get("peak_equity") or 0.0):
+                st["peak_equity"] = eq_final
+            peak = float(st.get("peak_equity") or eq_final)
+            if peak > 0:
+                dd = (peak - eq_final) / peak * 100.0
+                if dd > float(st.get("max_drawdown_pct") or 0.0):
+                    st["max_drawdown_pct"] = round(dd, 2)
         target["status"] = "retired"
         target["retired_at"] = _utc_now_iso()
         cfg["leaders"] = leaders
 
         # Record remaining flat cash + cumulative slot_history into retired_capital_queue
-        rem_cash = round(float((st or {}).get("cash_balance") or (st or {}).get("last_equity") or 0.0), 4)
+        rem_cash = round(float(st["cash_balance"]), 4)
+        if not math.isfinite(rem_cash) or rem_cash < 0 or cfg.get("pool_cash") is None:
+            return 409, {"ok": False, "error": "结算余额异常"}
         start_cap = round(float(target.get("initial_capital") or (st or {}).get("initial_capital") or 1000.0), 4)
         orig_slot_cap = round(float(target.get("original_slot_capital") or (st or {}).get("original_slot_capital") or start_cap), 4)
         prev_hist = list(target.get("slot_history") or (st or {}).get("slot_history") or [])
@@ -274,33 +318,18 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
             "retired_at": target["retired_at"],
         }
         slot_hist = prev_hist + [this_term]
-        q = list(cfg.get("retired_capital_queue") or [])
-        # Central MOM pool: sweep flat remaining cash back to central pool_cash (strict conservation)
-        if rem_cash > 0:
-            cfg["pool_cash"] = round(float(cfg.get("pool_cash") or 0.0) + rem_cash, 2)
-        if rem_cash > 0 and not any(x.get("from_code") == code for x in q):
-            q.append({
-                "from_code": code,
-                "from_name": target.get("name") or code,
-                "amount": rem_cash,
-                "original_slot_capital": orig_slot_cap,
-                "inherited_pnl": round(rem_cash - orig_slot_cap, 4),
-                "slot_history": slot_hist,
-                "retired_at": target["retired_at"],
-                "claimed_by": "central_pool",
-            })
-            cfg["retired_capital_queue"] = q
-
-        _write_json_atomic(leaders_path, cfg)
-
-        if code not in retired_set:
-            retired.append(code)
-            _write_json_atomic(retired_path, retired)
-
-        if st:
-            st["lifecycle_status"] = "retired"
-            st["retired_at"] = _utc_now_iso()
-            hl_ledger.commit_ledger(base_dir, code, st, new_events=[], state_path=st_path, trades_path=tr_path)
+        receipt = {
+            "from_code": code, "from_name": target.get("name") or code,
+            "amount": rem_cash, "original_slot_capital": orig_slot_cap,
+            "inherited_pnl": round(rem_cash - orig_slot_cap, 4),
+            "slot_history": slot_hist, "retired_at": target["retired_at"],
+            "claimed_by": "central_pool",
+        }
+        st.update(lifecycle_status="retired", retired_at=target["retired_at"],
+                  last_poll_at=_utc_now_iso(), last_equity=rem_cash)
+        hl_ledger.commit_ledger(base_dir, code, st, new_events=close_events,
+                                state_path=st_path, trades_path=tr_path, retirement=receipt)
+        _recover_retirement(base_dir)
 
         # Immediately reflect in hl_rebalance.json snapshot
         reb = _read_json(rebal_path, {})
@@ -331,7 +360,7 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
         return 200, {"ok": True, "action": action, "code": code, "message": msg}
 
     # action == "add_backup"
-    if code in retired_set:
+    if code in retired_set or any(x.get("code") == code and x.get("status") == "retired" for x in leaders):
         return 400, {"ok": False, "error": f"{code} 属于已退役交易员，不允许通过替补一键重开"}
     existing_active = [x for x in leaders if x.get("status") != "retired"]
     if any(x.get("code") == code for x in existing_active):
@@ -378,15 +407,14 @@ def execute_action(base_dir, action, code, *, remote_addr="dashboard", push_feis
     active_eq = 0.0
     for _al in existing_active:
         _ast = _read_json(os.path.join(base_dir, f"state_{_al['code']}.json"), {})
-        active_eq += float(_ast.get("last_equity") or _al.get("initial_capital") or 1000.0)
+        active_eq += float(_ast["last_equity"] if _ast.get("last_equity") is not None else _al.get("initial_capital") or 1000.0)
     if avail_cash >= 50.0:
         pool_nav = active_eq + avail_cash
         target_cap = round((pool_nav / MAX_ACTIVE_LEADERS) * PROBATION_RATIO, 2)
         init_cap = round(min(avail_cash, max(target_cap, min(avail_cash, 100.0))), 2)
         cfg["pool_cash"] = round(avail_cash - init_cap, 2)
     else:
-        # Fallback only if central pool_cash is empty on legacy bootstrap
-        init_cap = round(float(cfg.get("default_initial_capital", 1000.0)) * PROBATION_RATIO, 2)
+        return 409, {"ok": False, "error": "母池可用余额不足 50 U，未分配席位"}
     orig_slot_cap = init_cap
     inherited_pnl = 0.0
     inherited_from = None

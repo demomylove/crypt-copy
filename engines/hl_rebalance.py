@@ -18,6 +18,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import hl_notify
+import trade_stats
 
 BASE_DIR = os.environ.get("HL_PAPER_DIR", "/home/opc/okx-paper-copy")
 LEADERS_PATH = os.path.join(BASE_DIR, "hl_leaders.json")
@@ -133,7 +134,7 @@ def evaluate_leader(leader_cfg):
     trades = read_jsonl(os.path.join(BASE_DIR, f"trades_{code}.jsonl"))
 
     init_cap = float(st.get("initial_capital") or leader_cfg.get("initial_capital") or 1000.0)
-    eq = float(st.get("last_equity") or init_cap)
+    eq = float(st["last_equity"] if st.get("last_equity") is not None else init_cap)
     peak = float(st.get("peak_equity") or eq)
     roi_pct = (eq - init_cap) / init_cap * 100.0 if init_cap > 0 else 0.0
     cur_dd_pct = (peak - eq) / peak * 100.0 if peak > 0 else 0.0
@@ -155,7 +156,7 @@ def evaluate_leader(leader_cfg):
             hard_alerts.append(f"[引擎熔断线] 峰值回撤超线(当前{cur_dd_pct:.1f}% / 最大{max_dd_pct:.1f}% >= {PEAK_DD_STOP_PCT:.0f}%)")
 
     # 2) Trades-based checks: streak loss, silence, slippage
-    closes = [t for t in trades if (t.get("event") or "").upper() == "CLOSE"]
+    closes = trade_stats.completed(trades)
     opens = [t for t in trades if (t.get("event") or "").upper() == "OPEN"]
     streak = 0
     for c in reversed(closes):

@@ -17,6 +17,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import hl_ledger
+import hl_approval
+import trade_stats
 import hl_notify
 import hl_risk
 
@@ -347,16 +349,6 @@ def can_increase_risk(state, cfg, now_ts, price_ts):
     if price_ts is None or (now_ts - float(price_ts)) > max_price_age:
         return False, "stale_price"
     return True, "ok"
-
-
-def mark_retired_in_file(code):
-    rp = os.path.join(BASE_DIR, "retired_leaders.json")
-    ret = read_json(rp, [])
-    if not isinstance(ret, list):
-        ret = list(ret)
-    if code not in ret:
-        ret.append(code)
-        atomic_write_json(rp, ret)
 
 
 def parse_leader_positions(hl_state, mark_prices, mid_prices):
@@ -881,9 +873,25 @@ def update_leader(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_t
     with open(_lock_path, "a+") as _lf:
         _fcntl.flock(_lf.fileno(), _fcntl.LOCK_EX)
         try:
-            return _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=price_ts, now_ts=now_ts)
+            # A manual drain can complete while the current poll waits for this lock.
+            live_cfg = read_json(CONFIG_PATH, {})
+            current = next((x for x in live_cfg.get("leaders", []) if x.get("code") == code), None)
+            if current and current.get("status") == "retired":
+                return
+            if current:
+                leader_cfg = current
+            elif leader_cfg.get("status") != "draining":
+                return
+            drained = _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=price_ts, now_ts=now_ts)
         finally:
             _fcntl.flock(_lf.fileno(), _fcntl.LOCK_UN)
+    if drained and current:
+        status, result = hl_approval.execute_action(BASE_DIR, "retire", code, remote_addr="auto_drain", push_feishu=False)
+        if status != 200:
+            log(f"[{code}] drain settlement deferred: {result}")
+        elif result.get("action"):
+            log(result["message"])
+            send_feishu(f"✅ [HL 模拟盘安全清仓退役] {code} ({cst_now_str()})", [result["message"]])
 
 
 def _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=None, now_ts=None):
@@ -924,6 +932,10 @@ def _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=Non
         state.setdefault("halt_reason", None)
         state.setdefault("baseline_initialized", True)
 
+    if state.get("lifecycle_status") == "draining" and not state["open_positions"]:
+        if is_brand_new:
+            _commit(state, [], state_path, trades_path)
+        return True
     state["last_price_ts"] = price_ts
 
     # STEP 0 (ALWAYS FIRST): Independent own-position valuation, SL & circuit breaker
@@ -1007,7 +1019,8 @@ def _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=Non
     roi_perf = ((eq_perf - init_perf) / init_perf * 100.0) if init_perf > 0 else 0.0
     peak_perf = max(float(state.get("peak_equity") or eq_perf), eq_perf)
     cdd_perf = ((peak_perf - eq_perf) / peak_perf * 100.0) if peak_perf > 0 else 0.0
-    n_closed_perf = int(state.get("wins") or 0) + int(state.get("losses") or 0)
+    n_closed_perf = len(trade_stats.completed(hl_ledger.load_events(BASE_DIR, code)))
+    state["completed_trades"] = n_closed_perf
     c_dd_lim = 15.0 if roi_perf >= 15.0 else 6.0
     if not cfg.get("perf_raise_enabled", True):
         perf_mult, perf_tier, perf_reason = 1.0, "B", "已关闭动态涨薪"
@@ -1174,17 +1187,6 @@ def _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=Non
                             base_dir=BASE_DIR,
                         )
 
-    # Auto-retire draining accounts once all positions are cleanly closed
-    if state.get("lifecycle_status") == "draining" and len(state.get("open_positions") or {}) == 0:
-        state["lifecycle_status"] = "retired"
-        state["retired_at"] = utc_now_iso()
-        mark_retired_in_file(code)
-        log(f"[{code}] Safely drained to 0 positions -> marked RETIRED.")
-        send_feishu(
-            f"✅ [HL 模拟盘安全清仓退役] {state['leader_name']} ({cst_now_str()})",
-            [f"账户 `{code}` 已自然平仓归零并自动归档退役，最终净值：{finalize_equity(state):.2f} U。"],
-        )
-
     state["last_error"] = None if allow_risk or risk_reason in ("halted", "draining", "retired") else risk_reason
     _commit(state, [], state_path, trades_path)
 
@@ -1203,10 +1205,11 @@ def _update_leader_locked(leader_cfg, cfg, mark_prices, mid_prices, price_ts=Non
         "open_margin_total": round(leader_margin_tot, 2),
         "open_notional_total": round(leader_ntl_tot, 2),
         "margin_over_own_capital": round(leader_margin_tot / leader_eq, 4) if leader_eq > 0 else None,
-        "closed": int(state.get("wins", 0)) + int(state.get("losses", 0)),
+        "closed": n_closed_perf,
         "stats_all": {},
     }
     atomic_write_json(hist_path, hist)
+    return state.get("lifecycle_status") == "draining" and not state["open_positions"]
 
 
 def collect_run_targets(cfg):
@@ -1245,6 +1248,10 @@ def main():
     log(f"Starting hl_paper_bot v2.4 (dir={BASE_DIR}, config={CONFIG_PATH})")
     price_fail_streak = 0
     while RUNNING:
+        try:
+            hl_approval.recover_retirements(BASE_DIR)
+        except Exception as exc:
+            log(f"Retirement projection pending: {exc}")
         cfg = read_json(CONFIG_PATH, {})
         leaders = collect_run_targets(cfg)
         poll_sec = max(5, int(cfg.get("poll_interval_sec", 15)))
