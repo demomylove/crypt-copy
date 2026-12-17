@@ -5,6 +5,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 import binance_bot as bn
 import cex_circuit_breaker as cb
@@ -12,6 +13,8 @@ import cex_funding as fund
 import hl_approval as app
 import hl_ledger as ledger
 import hl_paper_bot as hl
+import hl_resonance_bot as hlr
+import hl_risk
 import mom_eval
 import trade_stats
 
@@ -140,3 +143,71 @@ class PaperTests(unittest.TestCase):
         with patch.object(mom_eval,'BASE_DIR',str(self.base)):
             e=mom_eval.evaluate_book(item,mom_eval._utc_now())
         self.assertEqual((e['friction'],e['live_adj_pnl']),(0,90))
+
+    def test_cross_account_risk_fails_closed_on_ledger_error(self):
+        state = dict(leader_code="HL_test", cash_balance=1000, initial_capital=1000, open_positions={})
+        with patch.object(hl_risk.hl_ledger, "load_all_states", side_effect=OSError("db unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "cross-account risk ledger unavailable"):
+                hl_risk.cap_margin_by_risk(str(self.base), state, "BTC", "long", 100, 3, {})
+
+    def test_resonance_partial_dex_failure_preserves_cached_vote(self):
+        now = time.time()
+        state = {
+            "raw_prev_positions": {"leader": {"BTC": "long"}},
+            "trader_last_votes": {"leader": {"BTC": {"side": "long", "entry_px": 100.0, "val": 1000.0}}},
+            "trader_last_ok_ts": {"leader": now - 5},
+        }
+        partial = {
+            "assetPositions": [],
+            "marginSummary": {"accountValue": "20000"},
+            "_failed_dexes": {"xyz"},
+        }
+        result = hlr.poll_consensus(
+            {"signal_pool": [{"name": "leader"}]},
+            {},
+            state,
+            now,
+            pool_raw=[("leader", "0xabc", partial, None, now)],
+        )
+        ok_cnt, fail_cnt, _, _, _, _, hold_votes, _ = result
+        self.assertEqual((ok_cnt, fail_cnt), (0, 1))
+        self.assertEqual(hold_votes["BTC"]["long"], ["leader"])
+        self.assertEqual(state["raw_prev_positions"]["leader"], {"BTC": "long"})
+
+    def test_calmar_is_continuous_at_minimum_window(self):
+        now = datetime(2026, 12, 17, tzinfo=timezone.utc)
+        values = []
+        with patch.object(mom_eval, "BASE_DIR", str(self.base)):
+            for days in (29.9, 30.0):
+                state = {
+                    "initial_capital": 1000,
+                    "last_equity": 1010,
+                    "peak_equity": 1010,
+                    "max_drawdown_pct": 5,
+                    "started_at": (now - timedelta(days=days)).isoformat(),
+                    "last_poll_at": now.isoformat(),
+                }
+                result = mom_eval.evaluate_book(
+                    {"group": "HL单人", "code": f"HL_calmar_{days}", "state": state},
+                    now,
+                )
+                values.append(result["calmar"])
+        self.assertLess(abs(values[1] - values[0]), 0.05)
+
+    def test_stale_book_cannot_graduate(self):
+        now = datetime(2026, 12, 17, tzinfo=timezone.utc)
+        state = {
+            "initial_capital": 1000,
+            "last_equity": 1100,
+            "peak_equity": 1100,
+            "max_drawdown_pct": 1,
+            "started_at": (now - timedelta(days=45)).isoformat(),
+            "last_poll_at": (now - timedelta(hours=1)).isoformat(),
+        }
+        with patch.object(mom_eval, "BASE_DIR", str(self.base)):
+            result = mom_eval.evaluate_book(
+                {"group": "HL单人", "code": "HL_stale", "state": state},
+                now,
+            )
+        self.assertNotEqual(result["grad_status"], "ready")
+        self.assertIn("数据过期", result["grad_note"])

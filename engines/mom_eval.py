@@ -9,6 +9,7 @@ CLI:
   python3 mom_eval.py --dump     # print current evaluation summary JSON
 """
 
+import math
 import glob
 import trade_stats
 import json
@@ -28,6 +29,7 @@ GRAD_MIN_DAYS = 30.0
 GRAD_MIN_TRADES = 20
 GRAD_MAX_DD_PCT = 8.0
 GRAD_MIN_CALMAR = 1.5
+MAX_STATE_AGE_SEC = 300.0
 
 # Live-friction assumptions by segment
 CEX_PROFIT_SHARE = 0.15       # 15% typical CEX copy-trading profit share
@@ -221,9 +223,16 @@ def evaluate_book(item, now_utc):
     live_adj_pnl = term_pnl - friction
     live_adj_roi = (live_adj_pnl / init_cap * 100.0) if init_cap > 0 else 0.0
 
-    # Calmar: use annualized ROI only after >= 30d; before 30d use realized term ROI to avoid annualization blowup
-    eff_roi_for_calmar = live_adj_roi * (365.0 / days) if days >= 30.0 else live_adj_roi
-    calmar = round(eff_roi_for_calmar / max(eff_dd, 1.0), 2)
+    # Annualize consistently so crossing the minimum evaluation window cannot jump the score.
+    growth = 1.0 + live_adj_roi / 100.0
+    if days > 0 and init_cap > 0 and growth > 0:
+        log_growth = math.log(growth) * 365.0 / days
+        annualized_roi = math.expm1(max(-20.0, min(20.0, log_growth))) * 100.0
+    elif growth <= 0:
+        annualized_roi = -100.0
+    else:
+        annualized_roi = live_adj_roi
+    calmar = round(annualized_roi / max(eff_dd, 1.0), 2)
 
     # Graduation Gate evaluation
     is_vault = (grp == "HL金库")
@@ -240,6 +249,13 @@ def evaluate_book(item, now_utc):
         checks_wait.append(f"资金费待核 {pending} 个时段")
     if st.get("last_error") or st.get("stale") or st.get("lifecycle_status") == "draining":
         checks_wait.append("数据异常或只减仓")
+    last_seen = _parse_iso(st.get("last_poll_at") or st.get("updated_at") or meta.get("updated_at"))
+    if last_seen is None:
+        checks_wait.append("缺少有效数据时间戳")
+    else:
+        age_sec = (now_utc - last_seen).total_seconds()
+        if age_sec > MAX_STATE_AGE_SEC or age_sec < -60.0:
+            checks_wait.append(f"数据过期({age_sec:.0f}秒)")
     if days < GRAD_MIN_DAYS:
         checks_wait.append(f"{days:.1f}/{GRAD_MIN_DAYS:.0f}天")
     if (not is_vault) and n_closed < GRAD_MIN_TRADES:

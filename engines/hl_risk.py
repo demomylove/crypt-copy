@@ -129,8 +129,8 @@ def load_active_hl_states(base_dir, current_state=None):
                 if code in retired or (st or {}).get("lifecycle_status") == "retired":
                     continue
                 states[code] = st
-        except Exception:
-            pass
+        except Exception as exc:
+            raise RuntimeError("cross-account risk ledger unavailable; rejecting new risk") from exc
     if current_state and current_state.get("leader_code"):
         ccode = str(current_state["leader_code"])
         if ccode.startswith("HL_") and ccode not in retired and current_state.get("lifecycle_status") != "retired":

@@ -144,6 +144,7 @@ def fetch_all_dex_state(addr, timeout=10):
     dex skips that dex.
     """
     merged_positions = []
+    failed_dexes = set()
     sums = {"accountValue": 0.0, "totalNtlPos": 0.0, "totalMarginUsed": 0.0}
     for dex in _hl_dex_names():
         payload = {"type": "clearinghouseState", "user": addr}
@@ -154,6 +155,7 @@ def fetch_all_dex_state(addr, timeout=10):
         except Exception:
             if not dex:
                 raise
+            failed_dexes.add(dex)
             continue
         merged_positions.extend(st.get("assetPositions") or [])
         ms = st.get("marginSummary") or {}
@@ -165,6 +167,7 @@ def fetch_all_dex_state(addr, timeout=10):
     return {
         "assetPositions": merged_positions,
         "marginSummary": {k: str(v) for k, v in sums.items()},
+        "_failed_dexes": failed_dexes,
     }
 
 
@@ -590,6 +593,8 @@ def poll_consensus(cfg, mid_prices, state, now_ts, pool_raw=None):
             nm, _addr, st, err = item[:4]
             fetched_at = now_ts
 
+        if err is None and st is not None and st.get("_failed_dexes"):
+            err = "partial dex state unavailable: " + ",".join(sorted(st["_failed_dexes"]))
         if err is not None or st is None:
             fail_cnt += 1
             last_ok = float(last_ok_ts_map.get(nm) or 0.0)
